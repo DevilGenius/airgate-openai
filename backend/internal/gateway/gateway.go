@@ -37,7 +37,9 @@ type OpenAIGateway struct {
 const oauthUsageProbeModel = "gpt-5.6-luna"
 
 func (g *OpenAIGateway) Info() sdk.PluginInfo {
-	return BuildPluginInfo()
+	info := BuildPluginInfo()
+	info.Capabilities = append(info.Capabilities, sdk.CapabilityForHostMethod(sdk.CredentialsCASMethod))
+	return info
 }
 
 func (g *OpenAIGateway) Init(ctx sdk.PluginContext) error {
