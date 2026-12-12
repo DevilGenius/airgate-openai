@@ -46,6 +46,7 @@ func TestConvertModelsIncludesGPT6FullPricing(t *testing.T) {
 	}{
 		{"gpt-6-astra", 1050000, 10, 1, 12.5, 50},
 		{"gpt-6.2-astra", 1050000, 8, 0.4, 10, 40},
+		{"gpt-6.3-astra", 1050000, 8, 0.4, 10, 40},
 		{"gpt-6.2-sol", 1050000, 2, 0.1, 2.5, 10},
 		{"gpt-6-sol", 1050000, 2, 0.2, 2.5, 10},
 		{"gpt-6.1-sol", 1050000, 2, 0.1, 2.5, 10},
