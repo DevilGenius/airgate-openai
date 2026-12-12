@@ -46,13 +46,6 @@ func responseLimitFor(ctx context.Context) *responseLimit {
 	return limit
 }
 
-func responseRequestContext(resp *http.Response) context.Context {
-	if resp.Request != nil {
-		return resp.Request.Context()
-	}
-	return context.Background()
-}
-
 func (g *OpenAIGateway) Forward(ctx context.Context, req *sdk.ForwardRequest) (outcome sdk.ForwardOutcome, err error) {
 	ctx, trace := requesttrace.Start(ctx, req.TraceFinalError)
 	defer func() { trace.Finish(&outcome, err) }()

@@ -19,19 +19,6 @@ type responseEventTiming struct {
 	firstTokenRecorded bool
 }
 
-type responseTimingObserver struct {
-	timing *responseEventTiming
-}
-
-func (o responseTimingObserver) OnTextDelta(string)      {}
-func (o responseTimingObserver) OnReasoningDelta(string) {}
-func (o responseTimingObserver) OnRateLimits(float64)    {}
-func (o responseTimingObserver) OnRawEvent(kind string, data []byte) {
-	if o.timing != nil {
-		o.timing.observe(kind, data)
-	}
-}
-
 func newResponseEventTiming(start time.Time) responseEventTiming {
 	return responseEventTiming{start: start}
 }

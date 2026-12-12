@@ -1,4 +1,6 @@
-# Anthropic HTTP Cache Observations
+# Anthropic HTTP Cache Observations (historical)
+
+> Archived findings from the retired plugin-local translator. This configuration no longer exists. Standard protocol conversion now runs in Core’s `internal/bridge`; the plugin does not provide a Messages endpoint.
 
 ## Background
 

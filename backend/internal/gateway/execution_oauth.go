@@ -17,11 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
-	"github.com/gorilla/websocket"
 )
 
 var nativeOAuthLocks [128]sync.Mutex
@@ -130,7 +131,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if err != nil {
 		if response != nil {
 			if response.Body != nil {
-				response.Body.Close()
+				_ = response.Body.Close()
 			}
 			if response.StatusCode >= 400 {
 				failure := execution.HTTPFailure(response.StatusCode, response.Header)
@@ -142,7 +143,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	}
 	var timing execution.Timing
 	timing.Dialed(start)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	body["model"], _ = json.Marshal(req.Model)
 	body["type"] = json.RawMessage(`"response.create"`)
 	body["store"] = json.RawMessage(`false`)
@@ -344,7 +345,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	if err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth HTTP send failed"), err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		if response.StatusCode == http.StatusBadRequest && body["max_output_tokens"] != nil {
 			var rejection struct {

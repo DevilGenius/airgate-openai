@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/gorilla/websocket"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
 )
 
 func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
@@ -27,7 +28,7 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			var input map[string]any
 			if err := conn.ReadJSON(&input); err != nil {
 				t.Error(err)

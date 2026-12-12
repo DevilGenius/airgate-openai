@@ -12,13 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 const nativeTokenScheme = generation.ChatTokens
@@ -168,7 +169,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "upstream transport failed"), err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		failure := nativeHTTPFailure(response)
 		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {

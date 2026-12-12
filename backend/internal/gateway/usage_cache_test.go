@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/tidwall/sjson"
+
+	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 var cacheWriteAliases = []string{

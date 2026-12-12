@@ -5,8 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/tidwall/gjson"
+
+	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 // OAuth always streams Responses upstream. A non-stream client needs a native

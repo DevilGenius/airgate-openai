@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/DevilGenius/airgate-sdk/execution"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
-	"github.com/tidwall/gjson"
 )
 
 func TestOpenAIHasNoMessagesIngress(t *testing.T) {

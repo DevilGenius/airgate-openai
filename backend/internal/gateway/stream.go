@@ -27,10 +27,6 @@ import (
 // Allow the data prefix and CRLF as well as the full event at the boundary.
 const upstreamSSEMaxLineBytes = maxResponseEventBytes + len("data: ") + 2
 
-// largeSSEEventThreshold 触发大事件诊断日志的阈值。
-// 超过这个长度的单行/翻译输出会被打印 type 与长度，便于追踪谁在膨胀。
-const largeSSEEventThreshold = 512 * 1024
-
 const streamDiagnosticPreviewBytes = 1200
 
 const debugUpstreamSSEEnv = "AIRGATE_OPENAI_DEBUG_UPSTREAM_SSE"

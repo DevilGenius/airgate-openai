@@ -40,28 +40,6 @@ func normalizeSessionValue(value string) string {
 	return strings.Clone(value)
 }
 
-func isolateSessionID(raw string) string {
-	raw = normalizeSessionValue(raw)
-	if raw == "" {
-		return ""
-	}
-	return deterministicUUIDFromSeed(PluginID + ":" + raw)
-}
-
-func deterministicUUIDFromSeed(seed string) string {
-	seed = normalizeSessionValue(seed)
-	if seed == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(seed))
-	b := sum[:16]
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16],
-	)
-}
-
 const maxUpstreamPromptCacheKeyLength = 64
 
 func upstreamPromptCacheKey(key string) string {
