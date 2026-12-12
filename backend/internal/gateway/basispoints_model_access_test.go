@@ -131,7 +131,6 @@ func TestBasispointsModelAccessChangedRetriesSameAccountOAuth(t *testing.T) {
 			t.Run(fmt.Sprintf("stream=%t/native=%d", stream, nativeStatus), func(t *testing.T) {
 				req := bpsRequest()
 				req.Stream = stream
-				req.Headers.Set(standardKeyBillingHeader, "true")
 				req.Body = []byte(fmt.Sprintf("{\"model\":\"claude-sonnet\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1024,\"stream\":%t,\"service_tier\":\"priority\"}", stream))
 				body, err := json.Marshal(map[string]any{"model": req.Model, "input": "hi", "stream": true, "service_tier": "priority"})
 				if err != nil {
@@ -198,7 +197,6 @@ func TestBasispointsModelAccessChangedRetriesSameAccountOAuth(t *testing.T) {
 				if !strings.Contains(payload, "OK") || strings.Contains(payload, basispointsModelAccessMessage) {
 					t.Fatalf("bad client response: %s", payload)
 				}
-				applyProviderBillingPolicy(req, outcome.Usage)
 				if usageMetadataText(outcome.Usage, "oauth_transport") == "basispoints" || usageMetadataText(outcome.Usage, "api_key.billing_policy") == "basispoints_standard" {
 					t.Fatal("native fallback was billed as BAS")
 				}

@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -33,13 +35,13 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 	}
 	return execution.Description{ContractVersion: execution.ContractVersion,
 		Templates: []execution.Template{
-			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule)}},
+			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule), imageEndpoint(false, apiRule), imageEndpoint(true, apiRule)}},
 			{ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses", oauthRule)}},
 		},
 		MeterSchemes: []metering.Scheme{{ID: nativeTokenScheme, Version: 1, Dimensions: metering.TokenDimensions(),
 			Attributes:   map[string]metering.Attribute{"service_tier": {Values: []string{defaultServiceTier, "priority", "flex", "scale"}, Default: new(defaultServiceTier)}},
 			Observations: []string{"reasoning_tokens", "total_tokens"},
-		}},
+		}, {ID: imageMeterScheme, Version: 1, Dimensions: []string{metering.OutputImages}}},
 	}, nil
 }
 
@@ -69,7 +71,8 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if req.Account.Platform != "openai" || req.Account.Type != "apikey" || req.Account.Credentials["api_key"] == "" || req.Input.Native == nil || req.Input.Semantic != nil || req.Continuation != nil || sink == nil || req.Model == "" || req.Deadline.IsZero() {
 		return executionFailure(execution.NotSent, execution.Unsupported, "unsupported native execution request"), nil
 	}
-	if req.Operation != "generate" || req.Transport != "http" || (req.Protocol != "chat" && req.Protocol != "responses") {
+	image := req.Interface == imageGenerate || req.Interface == imageEdit
+	if !image && (req.Operation != "generate" || req.Transport != "http" || (req.Protocol != "chat" && req.Protocol != "responses")) {
 		return executionFailure(execution.NotSent, execution.Unsupported, "unsupported execution interface"), nil
 	}
 	if len(req.Input.Native.Body) > 16<<20 {
@@ -79,8 +82,10 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if err := json.Unmarshal(req.Input.Native.Body, &body); err != nil || body == nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "request must be a JSON object"), nil
 	}
-	if err := validateNativeTokenRequest(body); err != nil {
-		return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
+	if !image {
+		if err := validateNativeTokenRequest(body); err != nil {
+			return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
+		}
 	}
 	stream := false
 	if raw, exists := body["stream"]; exists {
@@ -91,6 +96,16 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	encoded, err := sjson.SetBytes(req.Input.Native.Body, "model", req.Model)
 	if err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid model field"), nil
+	}
+	contentType := "application/json"
+	if image {
+		if stream {
+			return executionFailure(execution.NotSent, execution.Unsupported, "streaming image operation unavailable"), nil
+		}
+		encoded, contentType, err = encodeImage(ctx, req, body)
+		if err != nil {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+		}
 	}
 	if stream && req.Protocol == "chat" {
 		encoded, err = sjson.SetBytes(encoded, "stream_options.include_usage", true)
@@ -109,10 +124,17 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if !strings.HasSuffix(u.Path, "/v1") {
 		u.Path += "/v1"
 	}
-	if req.Protocol == "chat" {
-		u.Path += "/chat/completions"
-	} else {
-		u.Path += "/responses"
+	switch req.Interface {
+	case imageGenerate:
+		u.Path += "/images/generations"
+	case imageEdit:
+		u.Path += "/images/edits"
+	default:
+		if req.Protocol == "chat" {
+			u.Path += "/chat/completions"
+		} else {
+			u.Path += "/responses"
+		}
 	}
 	ctx, cancel := context.WithDeadline(ctx, req.Deadline)
 	defer cancel()
@@ -121,7 +143,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid upstream request"), nil
 	}
 	upstream.Header.Set("Authorization", "Bearer "+req.Account.Credentials["api_key"])
-	upstream.Header.Set("Content-Type", "application/json")
+	upstream.Header.Set("Content-Type", contentType)
 	if beta := req.Input.Native.Headers["openai-beta"]; beta != "" {
 		upstream.Header.Set("OpenAI-Beta", beta)
 	}
@@ -144,6 +166,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	client := *g.buildHTTPClient(&sdk.Account{ID: id, Credentials: req.Account.Credentials, ProxyURL: req.Account.ProxyURL})
 	// Redirects may resend a generation or expose authorization to another host.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	start := time.Now()
 	response, err := client.Do(upstream)
 	if err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "upstream transport failed"), err
@@ -175,6 +198,15 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		if len(data) > 32<<20 {
 			return result, errors.New("upstream response exceeds limit")
 		}
+		// A buffered upstream exposes one observable response, not a stream.
+		result.Timing.Observe(start, false)
+		if image {
+			result.Usage, err = imageMeasurement(data)
+			if err != nil {
+				return result, err
+			}
+			return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}})
+		}
 		result.Usage, err = nativeAPIUsage(data, req.Protocol)
 		if err != nil {
 			return result, err
@@ -191,6 +223,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		}
 		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !outputLimitReached(data) {
 			return result, errors.New("upstream returned an unsuccessful generation")
+		}
+		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
+			result.Timing.FirstTokenMs = result.Timing.FirstEventMs
 		}
 		return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}})
 	}
@@ -212,6 +247,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			return result, errors.New("responses stream missing response.completed")
 		}
 		if !terminal && len(payload) > 0 {
+			if req.Protocol == "chat" && result.Timing.FirstTokenMs == 0 {
+				result.Timing.Observe(start, isChatCompletionsOutput(payload))
+			}
 			usage, err := meter.observe(payload, req.Protocol)
 			if err != nil {
 				return result, err
@@ -226,6 +264,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 				}
 				if err := json.Unmarshal(payload, &kind); err != nil {
 					return result, err
+				}
+				if kind.Type != "" && kind.Type != "ping" && result.Timing.FirstTokenMs == 0 {
+					result.Timing.Observe(start, isResponseOutputEvent(kind.Type, payload))
 				}
 				limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
 				if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {

@@ -115,7 +115,11 @@ func isResponseToolCallItem(itemType string) bool {
 }
 
 func responseEventContainsCompletedOutput(data []byte) bool {
-	for _, item := range gjson.GetBytes(data, "response.output").Array() {
+	return responseItemsHaveOutput(gjson.GetBytes(data, "response.output"))
+}
+
+func responseItemsHaveOutput(items gjson.Result) bool {
+	for _, item := range items.Array() {
 		if responseItemHasModelOutput(item) {
 			return true
 		}

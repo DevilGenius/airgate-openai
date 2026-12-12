@@ -49,6 +49,9 @@ func TestNativeExecutionUsesMappedModelAndReportsOnlyUsage(t *testing.T) {
 	if err != nil || result.Status != execution.Completed || result.Usage == nil || !result.Usage.Complete || calls != 1 {
 		t.Fatalf("%+v %v calls=%d", result, err, calls)
 	}
+	if result.Timing.FirstEventMs <= 0 || result.Timing.WSDialMs != 0 || result.Timing.FirstTokenMs != 0 {
+		t.Fatal(result.Timing)
+	}
 	item := result.Usage.Items[0]
 	if item.Dimensions["input"] != "70" || item.Dimensions["cache_read"] != "30" || item.Dimensions["cache_write"] != "0" || item.Attributes["service_tier"] != "priority" {
 		t.Fatal(item)
@@ -83,6 +86,7 @@ func TestNativeExecutionSSEUsageAndTerminal(t *testing.T) {
 	for _, terminal := range []bool{true, false} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, ": keepalive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
 			_, _ = io.WriteString(w, "data: {\"choices\":[],\"service_tier\":\"default\",\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n")
 			if terminal {
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -92,6 +96,9 @@ func TestNativeExecutionSSEUsageAndTerminal(t *testing.T) {
 		req.Input.Native.Body = []byte(`{"model":"x","stream":true,"messages":[]}`)
 		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, &nativeExecutionSink{})
 		server.Close()
+		if result.Timing.FirstEventMs <= 0 || result.Timing.FirstTokenMs != result.Timing.FirstEventMs || result.Timing.WSDialMs != 0 {
+			t.Fatal(terminal, result.Timing)
+		}
 		if (err == nil) != terminal || result.Usage == nil || !result.Usage.Complete {
 			t.Fatalf("terminal=%v result=%+v error=%v", terminal, result, err)
 		}

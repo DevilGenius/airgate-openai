@@ -174,8 +174,8 @@ func TestGatewayMetadataMethods(t *testing.T) {
 	if got := g.Platform(); got != PluginPlatform {
 		t.Fatalf("Platform() = %q", got)
 	}
-	if len(g.Models()) == 0 {
-		t.Fatal("Models should return registry models")
+	if d, err := g.Describe(t.Context()); err != nil || d.Validate() != nil || len(d.Templates) == 0 {
+		t.Fatal("missing execution templates", err)
 	}
 	if len(g.Routes()) == 0 {
 		t.Fatal("Routes should return plugin routes")

@@ -149,10 +149,6 @@ func (g *OpenAIGateway) Platform() string {
 	return PluginPlatform
 }
 
-func (g *OpenAIGateway) Models() []sdk.ModelInfo {
-	return model.AllModels()
-}
-
 func (g *OpenAIGateway) Routes() []sdk.RouteDefinition {
 	return PluginRouteDefinitions()
 }

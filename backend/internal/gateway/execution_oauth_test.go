@@ -42,6 +42,8 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 			if _, exists := input["stream"]; exists {
 				t.Error("HTTP stream leaked to WS")
 			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created"}`))
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"hi"}`))
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"model":"mapped","status":"completed","service_tier":"default","output":[],"usage":{"input_tokens":10,"output_tokens":3,"input_tokens_details":{"cached_tokens":2}}}}`))
 		}))
 		req := nativeExecutionRequest(server.URL)
@@ -54,6 +56,9 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 		server.Close()
 		if err != nil || result.Status != execution.Completed || result.Usage == nil || !result.Usage.Complete || calls != 1 {
 			t.Fatal(result, err, calls)
+		}
+		if timing := result.Timing; timing.WSDialMs <= 0 || timing.FirstEventMs < timing.WSDialMs || timing.FirstTokenMs < timing.FirstEventMs {
+			t.Fatalf("stream=%v timing=%+v", stream, timing)
 		}
 		if stream != strings.HasPrefix(sink.String(), "data: ") {
 			t.Fatal(sink.String())
@@ -155,7 +160,7 @@ func TestBuiltinCodexValidatesLimitsBeforeStripping(t *testing.T) {
 func TestOAuthLimitRejectionIsOnlyReplayableBeforeGeneration(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		calls := 0
-		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, func() ([]byte, []byte, error) {
+		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 			calls++
 			if started && calls == 1 {
 				return []byte(`{"type":"response.created"}`), nil, nil
@@ -211,7 +216,7 @@ func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
 }
 
 func TestNativeOAuthValidationRejectionIsNotUnknownUsage(t *testing.T) {
-	result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, func() ([]byte, []byte, error) {
+	result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 		return []byte(`{"type":"error","error":{"type":"invalid_request_error"}}`), nil, nil
 	})
 	if err != nil || result.Evidence != execution.Rejected || result.Failure.Class != execution.InvalidRequest {
@@ -222,7 +227,7 @@ func TestNativeOAuthValidationRejectionIsNotUnknownUsage(t *testing.T) {
 func TestNativeOAuthQuotaRejectionOnlyBeforeGeneration(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		calls := 0
-		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, func() ([]byte, []byte, error) {
+		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 			calls++
 			if started && calls == 1 {
 				return []byte(`{"type":"response.created"}`), nil, nil
@@ -256,6 +261,9 @@ func TestNativeOAuthSSEUsesExplicitTransportWithoutRetry(t *testing.T) {
 	req.Input.Native.Body = []byte(`{"model":"x","input":"hello","stream":true}`)
 	sink := &nativeExecutionSink{}
 	result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
+	if timing := result.Timing; timing.WSDialMs != 0 || timing.FirstEventMs <= 0 || timing.FirstTokenMs != 0 {
+		t.Fatal("SSE usage-only timing", timing)
+	}
 	if err != nil || result.Usage == nil || !result.Usage.Complete || calls != 1 || !strings.Contains(sink.String(), "id: terminal") {
 		t.Fatal(result, err, calls, sink.String())
 	}

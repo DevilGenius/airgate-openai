@@ -125,6 +125,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if upstream.Scheme == "https" || upstream.Scheme == "http" {
 		return g.executeOAuthSSE(ctx, req, sink, stream, credentials, base, body)
 	}
+	start := time.Now()
 	conn, response, err := DialWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs"})
 	if err != nil {
 		if response != nil {
@@ -137,6 +138,8 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		}
 		return executionFailure(execution.NotSent, execution.Transient, "OAuth handshake failed"), nil
 	}
+	var timing execution.Timing
+	timing.Dialed(start)
 	defer conn.Close()
 	body["model"], _ = json.Marshal(req.Model)
 	body["type"] = json.RawMessage(`"response.create"`)
@@ -151,7 +154,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if err := conn.WriteJSON(body); err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "WebSocket send failed"), err
 	}
-	return consumeNativeOAuth(ctx, sink, stream, func() ([]byte, []byte, error) {
+	return consumeNativeOAuth(ctx, sink, stream, start, timing, func() ([]byte, []byte, error) {
 		if err := conn.SetReadDeadline(req.Deadline); err != nil {
 			return nil, nil, err
 		}
@@ -192,8 +195,8 @@ func unsupportedOAuthLimit() execution.Result {
 	return result
 }
 
-func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, read func() ([]byte, []byte, error)) (execution.Result, error) {
-	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed}
+func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
+	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed, Timing: timing}
 	started := false
 	var meter apiMeter
 	for {
@@ -208,6 +211,9 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 		}
 		if err := json.Unmarshal(data, &event); err != nil {
 			return result, err
+		}
+		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
+			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
 		limitReached := event.Type == "response.incomplete" && outputLimitReached(event.Response)
 		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
@@ -324,6 +330,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	id, _ := strconv.ParseInt(req.Account.ID, 10, 64)
 	client := *g.buildHTTPClient(&sdk.Account{ID: id, Credentials: credentials, ProxyURL: req.Account.ProxyURL})
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	start := time.Now()
 	response, err := client.Do(upstream)
 	if err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth HTTP send failed"), err
@@ -361,7 +368,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType), nil
 	}
 	reader := generation.NewSSEReader(response.Body)
-	return consumeNativeOAuth(ctx, sink, stream, func() ([]byte, []byte, error) {
+	return consumeNativeOAuth(ctx, sink, stream, start, execution.Timing{}, func() ([]byte, []byte, error) {
 		for {
 			frame, payload, err := reader.Read()
 			if err == io.EOF {
