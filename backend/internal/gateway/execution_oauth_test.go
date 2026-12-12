@@ -36,6 +36,9 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 			if input["model"] != "mapped" || input["type"] != "response.create" || input["vendor_option"] != "preserved" {
 				t.Error(input)
 			}
+			if _, exists := input["max_output_tokens"]; exists {
+				t.Error("null ceiling leaked to WebSocket")
+			}
 			if _, exists := input["stream"]; exists {
 				t.Error("HTTP stream leaked to WS")
 			}
@@ -46,7 +49,7 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 		req.Account.Type = "oauth"
 		req.Account.Credentials = map[string]string{"access_token": "access"}
 		req.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http")
-		req.Input.Native.Body, _ = json.Marshal(map[string]any{"model": "original", "input": "hello", "stream": stream, "vendor_option": "preserved"})
+		req.Input.Native.Body, _ = json.Marshal(map[string]any{"model": "original", "input": "hello", "stream": stream, "vendor_option": "preserved", "max_output_tokens": nil})
 		sink := &nativeExecutionSink{}
 		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
 		server.Close()
@@ -70,9 +73,10 @@ func TestNativeOAuthExpiredCredentialsCannotSendGeneration(t *testing.T) {
 	}
 }
 
-func TestNativeCodexNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
-	body := map[string]json.RawMessage{"input": json.RawMessage(`"hello"`)}
-	if err := normalizeNativeCodexBody(body); err != nil {
+func TestCustomOAuthNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
+	const endpoint = "wss://example.test/responses"
+	body := map[string]json.RawMessage{"input": json.RawMessage(`"hello"`), "temperature": json.RawMessage(`0.5`)}
+	if err := normalizeNativeOAuthBody(body, endpoint); err != nil {
 		t.Fatal(err)
 	}
 	var input []struct {
@@ -85,9 +89,108 @@ func TestNativeCodexNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
 	if err := json.Unmarshal(body["input"], &input); err != nil || len(input) != 1 || input[0].Role != "user" || len(input[0].Content) != 1 || input[0].Content[0].Text != "hello" {
 		t.Fatal(string(body["input"]), err)
 	}
-	body["max_output_tokens"] = json.RawMessage(`32`)
-	if err := normalizeNativeCodexBody(body); err == nil {
-		t.Fatal("unsupported ceiling silently discarded")
+	body["max_output_tokens"] = json.RawMessage(`null`)
+	body["max_completion_tokens"] = json.RawMessage(`32`)
+	if err := normalizeNativeOAuthBody(body, endpoint); err != nil || string(body["max_output_tokens"]) != "32" || body["max_completion_tokens"] != nil || string(body["temperature"]) != "0.5" {
+		t.Fatal("explicit ceiling not normalized", err)
+	}
+	body["max_tokens"] = json.RawMessage(`128`)
+	if err := normalizeNativeOAuthBody(body, endpoint); err == nil {
+		t.Fatal("accepted conflicting limits")
+	}
+}
+
+func TestBuiltinCodexStripsUnsupportedFields(t *testing.T) {
+	for _, endpoint := range []string{"", ChatGPTWSURL, ChatGPTSSEURL} {
+		for _, key := range []string{"max_output_tokens", "max_completion_tokens", "max_tokens"} {
+			body := map[string]json.RawMessage{
+				key: json.RawMessage(`32`), "input": json.RawMessage(`"hello"`),
+				"temperature": json.RawMessage(`0.5`), "top_p": json.RawMessage(`1`),
+				"context_management": json.RawMessage(`[]`), "truncation": json.RawMessage(`"auto"`),
+				"stream_options": json.RawMessage(`{}`), "user": json.RawMessage(`"u"`),
+				"output_config": json.RawMessage(`{}`), "messages": json.RawMessage(`[]`),
+				"reasoning": json.RawMessage(`{"effort":"high"}`),
+				"tools":     json.RawMessage(`[{"type":"function","name":"f","parameters":{"properties":{"max_output_tokens":{"type":"integer"}}}}]`),
+			}
+			tools := string(body["tools"])
+			if err := normalizeNativeOAuthBody(body, endpoint); err != nil {
+				t.Fatal(endpoint, key, err)
+			}
+			if len(body) != 3 || body["input"] == nil || string(body["reasoning"]) != `{"effort":"high"}` || string(body["tools"]) != tools {
+				t.Fatalf("unexpected Codex fields for %q with %s: %s", endpoint, key, body)
+			}
+		}
+	}
+}
+
+func TestBuiltinCodexValidatesLimitsBeforeStripping(t *testing.T) {
+	for _, raw := range []string{`{"max_tokens":0}`, `{"max_output_tokens":1.5}`, `{"max_tokens":32,"max_completion_tokens":64}`} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+			t.Fatal(err)
+		}
+		if err := normalizeNativeOAuthBody(body, ""); err == nil {
+			t.Fatal("accepted invalid limits", raw)
+		}
+	}
+}
+
+func TestOAuthLimitRejectionIsOnlyReplayableBeforeGeneration(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		calls := 0
+		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, func() ([]byte, []byte, error) {
+			calls++
+			if started && calls == 1 {
+				return []byte(`{"type":"response.created"}`), nil, nil
+			}
+			return []byte(`{"type":"error","error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"max_output_tokens"}}`), nil, nil
+		})
+		if started {
+			if err == nil || result.Evidence == execution.Rejected {
+				t.Fatal("unsafe replay")
+			}
+		} else if err != nil || result.Evidence != execution.Rejected || result.Failure.Class != execution.Unsupported || result.Failure.Scope != "endpoint_parameter" {
+			t.Fatal(result, err)
+		}
+	}
+}
+
+func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var in map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || string(in["max_output_tokens"]) != "32" {
+				t.Error("lost limit", err)
+			}
+			if reject {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported parameter: max_output_tokens"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"service_tier":"default","output":[],"usage":{"input_tokens":2,"output_tokens":32,"input_tokens_details":{"cached_tokens":0}}}}` + "\n\n"))
+		}))
+		req := nativeExecutionRequest(server.URL)
+		req.Endpoint = server.URL
+		req.Protocol = "responses"
+		req.Account.Type = "oauth"
+		req.Account.Credentials = map[string]string{"access_token": "access"}
+		req.Input.Native.Body = []byte(`{"input":"hello","max_output_tokens":32}`)
+		sink := &nativeExecutionSink{}
+		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
+		server.Close()
+		if err != nil || calls != 1 {
+			t.Fatal(calls, err)
+		}
+		if reject {
+			if result.Evidence != execution.Rejected || result.Failure == nil || result.Failure.Scope != "endpoint_parameter" || sink.Len() != 0 {
+				t.Fatal(result)
+			}
+		} else if result.Status != execution.Completed || result.Usage == nil || !result.Usage.Complete || !strings.Contains(sink.String(), `"status":"incomplete"`) {
+			t.Fatal(result, sink.String())
+		}
 	}
 }
 

@@ -41,6 +41,18 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 	}, nil
 }
 
+// A Responses length stop is a metered terminal response, not a failure
+// that permits replay. Other incomplete reasons remain errors.
+func outputLimitReached(response []byte) bool {
+	var state struct {
+		Details struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Error json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(response, &state) == nil && state.Details.Reason == "max_output_tokens" && (len(state.Error) == 0 || string(state.Error) == "null")
+}
+
 func executionFailure(evidence execution.Evidence, class execution.FailureClass, message string) execution.Result {
 	return execution.Result{Status: execution.Failed, Evidence: evidence, Failure: &execution.Failure{Class: class, Message: message}}
 }
@@ -178,7 +190,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		if err := json.Unmarshal(data, &state); err != nil {
 			return result, err
 		}
-		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" {
+		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !outputLimitReached(data) {
 			return result, errors.New("upstream returned an unsuccessful generation")
 		}
 		return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}})
@@ -223,15 +235,17 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 					}
 					if req.Protocol == "responses" {
 						var kind struct {
-							Type string `json:"type"`
+							Type     string          `json:"type"`
+							Response json.RawMessage `json:"response"`
 						}
 						if err := json.Unmarshal(payload, &kind); err != nil {
 							return result, err
 						}
-						if kind.Type == "response.failed" || kind.Type == "error" {
+						limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
+						if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {
 							return result, errors.New("upstream generation failed")
 						}
-						terminal = kind.Type == "response.completed"
+						terminal = kind.Type == "response.completed" || limitReached
 					}
 				}
 			}

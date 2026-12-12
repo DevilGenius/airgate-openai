@@ -240,6 +240,20 @@ func wrapAsResponsesAPIWithTier(body []byte, model string, reqServiceTierOverrid
 	return ensureResponsesDefaultsWithTier(body, reqServiceTierOverride), nil
 }
 
+// Both Forward and native execution strip these top-level fields only for Codex.
+var codexUnsupportedFields = []string{
+	"context_management",
+	"truncation",
+	"max_output_tokens",
+	"max_completion_tokens",
+	"temperature",
+	"top_p",
+	"user",
+	"output_config",
+	"stream_options",
+	"messages",
+}
+
 func ensureResponsesDefaultsWithTier(body []byte, reqServiceTierOverride string) []byte {
 	result := body
 	if modified, err := sjson.SetBytes(result, "stream", true); err == nil {
@@ -287,19 +301,7 @@ func ensureResponsesDefaultsWithTier(body []byte, reqServiceTierOverride string)
 		result, _ = sjson.SetBytes(result, "text.verbosity", "medium")
 	}
 
-	// 剥离 Codex 上游不支持的参数
-	for _, field := range []string{
-		"context_management",
-		"truncation",
-		"max_output_tokens",
-		"max_completion_tokens",
-		"temperature",
-		"top_p",
-		"user",
-		"output_config",
-		"stream_options",
-		"messages",
-	} {
+	for _, field := range codexUnsupportedFields {
 		if gjson.GetBytes(result, field).Exists() {
 			result, _ = sjson.DeleteBytes(result, field)
 		}

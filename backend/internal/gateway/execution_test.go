@@ -98,6 +98,36 @@ func TestNativeExecutionSSEUsageAndTerminal(t *testing.T) {
 	}
 }
 
+func TestNativeResponsesLengthStopIsMetered(t *testing.T) {
+	const response = `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"service_tier":"default","output":[],"usage":{"input_tokens":2,"output_tokens":32,"input_tokens_details":{"cached_tokens":0}}}`
+	for _, stream := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || string(body["max_output_tokens"]) != "32" {
+				t.Error("lost output limit", err)
+			}
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.incomplete","response":`+response+"}\n\n")
+				return
+			}
+			_, _ = io.WriteString(w, response)
+		}))
+		req := nativeExecutionRequest(server.URL)
+		req.Protocol = "responses"
+		req.Input.Native.Body, _ = json.Marshal(map[string]any{"input": "hello", "max_output_tokens": 32, "stream": stream})
+		sink := &nativeExecutionSink{}
+		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
+		server.Close()
+		if err != nil || result.Status != execution.Completed || result.Usage == nil || !result.Usage.Complete || !strings.Contains(sink.String(), `"reason":"max_output_tokens"`) {
+			t.Fatal(result, err, sink.String())
+		}
+	}
+	if outputLimitReached([]byte(`{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}`)) {
+		t.Fatal("treated a different interruption as a length stop")
+	}
+}
+
 func TestNativeTokenSchemeDoesNotGuessMissingFacts(t *testing.T) {
 	usage, err := nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2}}`), "chat")
 	if err != nil || usage == nil || usage.Complete {

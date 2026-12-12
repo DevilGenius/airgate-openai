@@ -101,7 +101,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if err := validateNativeTokenRequest(body); err != nil {
 		return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
 	}
-	if err := normalizeNativeCodexBody(body); err != nil {
+	if err := normalizeNativeOAuthBody(body, req.Endpoint); err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
 	}
 	stream := false
@@ -170,6 +170,31 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	})
 }
 
+type oauthParameterError struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Param   string `json:"param"`
+	Message string `json:"message"`
+}
+
+func (e oauthParameterError) unsupportedLimit() bool {
+	if e.Code == "unsupported_parameter" && e.Param == "max_output_tokens" {
+		return true
+	}
+	if e.Type != "invalid_request_error" && e.Code != "unsupported_parameter" {
+		return false
+	}
+	message := strings.ToLower(e.Message)
+	return (e.Param == "max_output_tokens" || strings.Contains(message, "max_output_tokens")) &&
+		(strings.Contains(message, "unsupported parameter") || strings.Contains(message, "not supported") || strings.Contains(message, "does not support"))
+}
+
+func unsupportedOAuthLimit() execution.Result {
+	result := executionFailure(execution.Rejected, execution.Unsupported, "This OAuth endpoint does not support max_output_tokens. Omit the output token limit or use a route that supports it.")
+	result.Failure.Scope = "endpoint_parameter"
+	return result
+}
+
 func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, read func() ([]byte, []byte, error)) (execution.Result, error) {
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed}
 	started := false
@@ -179,18 +204,18 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 			return result, err
 		}
 		var event struct {
-			Type     string          `json:"type"`
-			Response json.RawMessage `json:"response"`
-			Error    struct {
-				Type  string `json:"type"`
-				Code  string `json:"code"`
-				Param string `json:"param"`
-			} `json:"error"`
+			Type     string              `json:"type"`
+			Response json.RawMessage     `json:"response"`
+			Error    oauthParameterError `json:"error"`
 		}
 		if err := json.Unmarshal(data, &event); err != nil {
 			return result, err
 		}
-		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" {
+		limitReached := event.Type == "response.incomplete" && outputLimitReached(event.Response)
+		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
+			if event.Type == "error" && !started && event.Error.unsupportedLimit() {
+				return unsupportedOAuthLimit(), nil
+			}
 			if event.Type == "error" && !started && (event.Error.Type == "usage_limit_reached" || event.Error.Code == "usage_limit_reached") {
 				failure := executionFailure(execution.Rejected, execution.RateLimited, "OAuth account usage limit reached")
 				failure.Failure.Scope = "account"
@@ -202,7 +227,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 			return result, fmt.Errorf("OAuth generation did not complete: event=%s type=%s code=%s param=%s", event.Type, event.Error.Type, event.Error.Code, event.Error.Param)
 		}
 		started = true
-		terminal := event.Type == "response.completed"
+		terminal := event.Type == "response.completed" || limitReached
 		if terminal {
 			result.Usage, err = nativeAPIUsage(data, "responses")
 			if err != nil {
@@ -224,11 +249,36 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 	}
 }
 
-// Normalize the public Responses shorthand before the only upstream send.
-// Never discard an explicit token ceiling which Codex cannot enforce.
-func normalizeNativeCodexBody(body map[string]json.RawMessage) error {
-	if raw, exists := body["max_output_tokens"]; exists && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return errors.New("Codex OAuth does not support max_output_tokens")
+func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) error {
+	var limit json.RawMessage
+	for _, key := range []string{"max_output_tokens", "max_completion_tokens", "max_tokens"} {
+		raw, ok := body[key]
+		if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		if limit != nil {
+			return errors.New("conflicting output token limits")
+		}
+		var n int64
+		if json.Unmarshal(raw, &n) != nil || n <= 0 {
+			return errors.New("max_output_tokens must be a positive integer")
+		}
+		limit = raw
+	}
+	delete(body, "max_tokens")
+	delete(body, "max_completion_tokens")
+	if limit == nil {
+		delete(body, "max_output_tokens")
+	} else {
+		body["max_output_tokens"] = limit
+	}
+	// Match Forward on the built-in Codex transports. Codex cannot enforce
+	// client output limits; custom Responses endpoints keep the validated limit.
+	switch endpoint {
+	case "", ChatGPTWSURL, ChatGPTSSEURL:
+		for _, key := range codexUnsupportedFields {
+			delete(body, key)
+		}
 	}
 	if raw := bytes.TrimSpace(body["input"]); len(raw) > 0 && raw[0] == '"' {
 		var text string
@@ -270,7 +320,16 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		_, _ = io.CopyN(io.Discard, response.Body, 64<<10)
+		if response.StatusCode == http.StatusBadRequest && body["max_output_tokens"] != nil {
+			var rejection struct {
+				Error oauthParameterError `json:"error"`
+			}
+			if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&rejection) == nil && rejection.Error.unsupportedLimit() {
+				return unsupportedOAuthLimit(), nil
+			}
+		} else {
+			_, _ = io.CopyN(io.Discard, response.Body, 64<<10)
+		}
 		class, evidence := execution.InvalidRequest, execution.Rejected
 		switch response.StatusCode {
 		case 401, 403:
