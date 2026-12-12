@@ -31,7 +31,7 @@ func (w *failoverProbeWriter) Write(p []byte) (int, error) {
 func (w *failoverProbeWriter) Flush() { w.committed = true; w.ResponseRecorder.Flush() }
 
 func TestBasispointsUsesCoreRetryOutcomesBeforeOutput(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		for _, stream := range []bool{false, true} {
 			for _, scenario := range []string{"http_limit", "stream_limit", "early_eof", "http_server", "bad_request", "late_limit", "late_eof"} {
 				t.Run(fmt.Sprintf("%s/stream=%t/%s", protocol, stream, scenario), func(t *testing.T) {
@@ -39,7 +39,6 @@ func TestBasispointsUsesCoreRetryOutcomesBeforeOutput(t *testing.T) {
 					req.Stream = stream
 					writer := &failoverProbeWriter{ResponseRecorder: httptest.NewRecorder()}
 					req.Writer = writer
-					body := req.Body
 					if protocol == "chat" {
 						req.Headers.Set("X-Airgate-Request-Path", "/v1/chat/completions")
 						req.Body = []byte("{\"model\":\"gpt-5.6-sol\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
@@ -83,19 +82,11 @@ func TestBasispointsUsesCoreRetryOutcomesBeforeOutput(t *testing.T) {
 						}
 					})
 					var outcome sdk.ForwardOutcome
-					if protocol == "anthropic" {
-						var used bool
-						outcome, used = g.tryBasispointsAnthropic(context.Background(), req, body, "claude-sonnet", req.Model, time.Now(), writer)
-						if !used {
-							t.Fatal("BPS was not used")
-						}
-					} else {
-						var used bool
-						var err error
-						outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
-						if !used || err != nil {
-							t.Fatalf("used=%v err=%v", used, err)
-						}
+					var used bool
+					var err error
+					outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
+					if !used || err != nil {
+						t.Fatalf("used=%v err=%v", used, err)
 					}
 					want := sdk.OutcomeUpstreamTransient
 					if strings.HasSuffix(scenario, "limit") {

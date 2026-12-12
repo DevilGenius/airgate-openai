@@ -1,7 +1,7 @@
 <div align="center">
   <h1>AirGate OpenAI</h1>
 
-  <p><strong>OpenAI / ChatGPT / Anthropic 协议三合一网关插件</strong></p>
+  <p><strong>OpenAI / ChatGPT 原生网关插件</strong></p>
 
   <p>
     <a href="https://github.com/DevilGenius/airgate-openai/releases"><img src="https://img.shields.io/github/v/release/DevilGenius/airgate-openai?style=flat-square" alt="release" /></a>
@@ -18,16 +18,14 @@ AirGate OpenAI 不是又一个"OpenAI 转发服务"，而是 [airgate-core](http
 
 - **OpenAI Responses / Chat Completions API** 转发（Codex 核心端点）
 - **ChatGPT OAuth 浏览器授权账号** 接入（PKCE + WebSocket 桥接）
-- **Anthropic Messages API** 协议翻译（Claude → Responses 一步直转）
+- **Images API** 生成与编辑
 
-它解决一个具体问题：**用一套账号池同时服务 OpenAI、Codex CLI、Claude Code 三种客户端**，而不需要在 core 里为每一种协议各塞一份代码。插件可以**独立发版、独立 release、独立装卸、独立热更**，core 不重启、其他插件不受影响。
+插件可以独立发版和装卸。标准协议之间的转换由 AirGate Core 的 `internal/bridge` 统一处理，不在插件内注册其他平台的入口。
 
 ## ✨ 核心特性
 
 - **🔌 双账号类型** — `apikey`（任何 Responses 兼容服务）与 `oauth`（浏览器登录 ChatGPT，自动刷新 token），插件按账号类型选择上游协议
-- **🔄 Anthropic 协议翻译** — Claude 客户端的 `/v1/messages` 一步直转为 Responses API 请求，SSE 流再回译为 Anthropic 事件，工具调用 / 推理 token / stop_reason 全保留
 - **🌐 双协议入口** — 同一个 `/v1/responses` 同时支持 HTTP/SSE 与 WebSocket；OAuth 账号走 WebSocket 上行，再以 SSE 写回客户端
-- **🎯 模型降级与重试** — Anthropic 转发链路在模型不存在 / 被拒时自动降级到映射表里的下一个候选
 - **🧠 上下文裁剪** — 历史消息超窗时按规则截断，避免上游 400
 - **🪄 系统提示词预设** — 内置 default / simple / nsfw / cc 四套 Codex 提示词，按账号选择
 - **💼 账号前端 Widget** — 自带创建/编辑账号表单（OAuth 引导面板、字段提示、状态展示），由 core 自动嵌入管理后台
@@ -36,69 +34,27 @@ AirGate OpenAI 不是又一个"OpenAI 转发服务"，而是 [airgate-core](http
 ## 🧩 接入位置
 
 ```text
-                  ┌──────────────────────────────────────┐
-                  │           AirGate Core               │
-                  │      (账号 / 计费 / 管理后台)        │
-                  └────────────┬─────────────────────────┘
-                               │ go-plugin (gRPC)
-                               ▼
-                  ┌──────────────────────────────────────┐
-                  │      airgate-openai (本仓库)         │
-                  │                                      │
-                  │   ┌──────────┐    ┌──────────────┐   │
-                  │   │ HTTP/SSE │    │  WebSocket   │   │
-                  │   │   入口   │    │     入口     │   │
-                  │   └────┬─────┘    └──────┬───────┘   │
-                  │        ├─ apikey ────────┤           │
-                  │        └─ oauth ─────────┤           │
-                  │                          │           │
-                  │     ┌────────────────────▼────────┐  │
-                  │     │     Anthropic 协议翻译      │  │
-                  │     │ (request convert / decode)  │  │
-                  │     └──────────────┬──────────────┘  │
-                  └────────────────────┼─────────────────┘
-                                       ▼
-                       OpenAI / ChatGPT / 兼容平台
+客户端 → Core 鉴权、路由、选择凭证 → Bridge 准备目标原生请求
+       → SDK 执行契约 → OpenAI 插件 Execute → OpenAI / ChatGPT
+客户端 ← Core 提交响应、结算 ← Bridge 响应投影 ← 原生响应和独立计量
 ```
 
-**请求生命周期**：
-
-```text
-客户端请求 ──► Core 鉴权 ──► Plugin.Forward()
-                                                  │
-                                          ┌───────┴───────┐
-                                          ▼               ▼
-                                  Anthropic 翻译     原生 Responses
-                                   (convert)         (forwardAPIKey
-                                          │           / forwardOAuth)
-                                          ▼               │
-                                     上游 AI API ◄────────┘
-                                          │
-                                          ▼
-                                     ForwardResult
-                                  ┌───────┴───────┐
-                              标准用量/成本   账号状态反馈
-                              Core 入库扣费   Core 更新账号
-```
-
-`Forward()` 拿到 core 传入的账号，识别请求是 Anthropic Messages、OpenAI 原生还是 Images API，再分发到 `forwardAPIKey`（HTTP/SSE 直连）或 `forwardOAuth`（WebSocket 桥接）。插件负责协议适配、上游请求和平台标准用量/成本计算，core 负责鉴权、账号选择、入库与按用户倍率扣费。
+`Describe()` 声明原生执行能力：API Key 支持 Chat、Responses 和 Images，OAuth 支持 Responses。`Execute()` 只执行所选线路的一次上游请求，不做跨平台模型猜测或切换线路。OAuth 的 WS/SSE、原生输出聚合和凭证处理留在插件。
 
 ## 🚦 路由
 
-由 `metadata.go` 声明、`Routes()` 返回，core 启动时自动注册到网关：
+以下是 `metadata.go` 中的插件路由声明，不是 Core 发布的线路目录。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/v1/responses` | Responses API（Codex 核心端点）|
 | POST | `/v1/chat/completions` | Chat Completions API |
-| POST | `/v1/messages` | Anthropic Messages API（协议翻译）|
-| POST | `/v1/messages/count_tokens` | Anthropic Count Tokens（兼容回退）|
 | GET  | `/v1/models` | 模型列表 |
 | POST | `/v1/images/generations` | Images API（文生图） |
 | POST | `/v1/images/edits` | Images API（图生图 / 编辑） |
 | WS   | `/v1/responses` | Responses API（WebSocket）|
 
-另外提供不带 `/v1` 前缀的别名路由（`POST /responses`、`POST /chat/completions`、`POST /messages`、`GET /models`、`WS /responses` 等），方便客户端直接填站点根地址。
+另外提供不带 `/v1` 前缀的别名路由（`POST /responses`、`POST /chat/completions`、`GET /models`、`WS /responses` 等），方便客户端直接填站点根地址。
 
 ### 上下文压缩
 
@@ -146,7 +102,7 @@ WebSocket 会话也会协商此能力。客户端收集 `response.output_item.do
 | 后端 | Go 1.27.3 · gRPC · gjson/sjson（零 struct）· gorilla/websocket |
 | 前端 | React 19 · Vite · TypeScript（账号表单 Widget） |
 | 插件协议 | hashicorp/go-plugin (gRPC) |
-| 上游协议 | OpenAI Responses / Chat Completions · ChatGPT WebSocket · Anthropic Messages |
+| 上游协议 | OpenAI Responses / Chat Completions · ChatGPT WebSocket |
 | 发布 | GitHub Actions · 矩阵构建 4 平台二进制 · GitHub Release |
 
 ## 🚀 安装与开发
@@ -200,19 +156,6 @@ cd backend && go run ./cmd/chat        # 启动交互式测试客户端（SSE / 
 
 更多命令见 `make help`。
 
-## 🔄 Anthropic 协议翻译
-
-```text
-Anthropic JSON 请求
-  → anthropic_convert.go    一步直转为 Responses API JSON（保留工具、reasoning、system）
-  → anthropic_forward.go    转发到上游（含模型降级重试）
-  → anthropic_response.go   Responses SSE → Anthropic SSE 回译
-  → model_policy.go  平台模型 DSL、别名和回退策略声明
-  → anthropic_util.go       工具名缩短、stop_reason 转换
-```
-
-设计上避开"先把 Anthropic 转成 Chat Completions 再转 Responses"的两步走 —— 直接一步转换，零中间结构体，全部用 gjson/sjson 操作 JSON。
-
 ## 🏗 项目结构
 
 ```text
@@ -227,13 +170,10 @@ airgate-openai/
 │       ├── gateway/                      # 网关核心逻辑
 │       │   ├── gateway.go                # GatewayPlugin 接口实现
 │       │   ├── metadata.go               # 插件元信息（运行时单源）
-│       │   ├── forward.go                # 三模式转发分发 + apikey/oauth 转发
-│       │   ├── anthropic_convert.go      # Anthropic → Responses 请求一步直转
-│       │   ├── anthropic_response.go     # Responses → Anthropic 响应回译
-│       │   ├── anthropic_forward.go      # Anthropic 转发入口、模型降级重试
-│       │   ├── model_policy.go    # 平台模型 DSL、别名和回退策略
-│       │   ├── anthropic_count_tokens.go # count_tokens 兼容回退
-│       │   ├── anthropic_context_guard.go# Anthropic 历史裁剪
+│       │   ├── execution.go              # 原生执行能力声明及 API Key 执行
+│       │   ├── execution_oauth.go        # Codex OAuth 原生传输
+│       │   ├── execution_usage.go        # 原生用量解析
+│       │   ├── forward.go                # Forward 接口
 │       │   ├── request.go                # 请求检测、URL 构建、预处理
 │       │   ├── stream.go                 # SSE 流式响应处理
 │       │   ├── ws.go / ws_handler.go     # WebSocket 连接与事件解析
@@ -255,8 +195,7 @@ airgate-openai/
 ## 🔧 设计要点
 
 - **`metadata.go` 是运行时真相**，`plugin.yaml` 仅为分发产物（`make manifest` 重生）。账号表单、路由、模型列表、依赖声明全部从 `metadata.go` 派生
-- **零 struct JSON 处理** —— 全程使用 gjson/sjson；上游 schema 经常变，零 struct 让兼容性维护成本最低
-- **Anthropic 翻译只做单向**：请求 Anthropic → Responses，响应 Responses → Anthropic，不引入第三种中间格式
+- **计量与协议分离**：按实际原生响应提取用量，不根据客户端看到的转换结果计费。
 - **transport 复用**：HTTP transport 由 `transport_pool` 按 base_url 分桶，避免每次都新建连接
 - **版本单一来源**：`PluginVersion` 是 `var`，发版时由 `-ldflags` 在编译期注入 git tag —— git tag = release 版本 = 已安装 tab 显示的版本，永不偏离
 

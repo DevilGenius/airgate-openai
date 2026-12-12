@@ -19,21 +19,6 @@ func TestResolveOpenAISessionUsesPromptCacheKeyAsFallback(t *testing.T) {
 	}
 }
 
-func TestResolveOpenAISessionUsesMetadataUserIDSession(t *testing.T) {
-	body := []byte(`{"metadata":{"user_id":"{\"device_id\":\"device-a\",\"session_id\":\"session-abc\"}"}}`)
-	resolution := resolveSessionFixture(http.Header{}, body, 101)
-
-	if resolution.SessionKey != "sid:claude:session-abc" {
-		t.Fatalf("SessionKey = %q, want sid:claude:session-abc", resolution.SessionKey)
-	}
-	if resolution.SessionID != "claude:session-abc" {
-		t.Fatalf("SessionID = %q, want claude:session-abc", resolution.SessionID)
-	}
-	if resolution.SessionSource != "metadata_user_id" {
-		t.Fatalf("SessionSource = %q, want metadata_user_id", resolution.SessionSource)
-	}
-}
-
 func TestResolveOpenAISessionMetadataUserIDJSONWithoutSessionFallsBackToHeader(t *testing.T) {
 	headers := http.Header{}
 	headers.Set("Session-Id", "header-session")
@@ -60,28 +45,6 @@ func TestResolveOpenAISessionMetadataUserIDJSONWithoutSessionFallsBackToPromptCa
 	}
 	if resolution.SessionSource != "prompt_cache_key" {
 		t.Fatalf("SessionSource = %q, want prompt_cache_key", resolution.SessionSource)
-	}
-}
-
-func TestResolveOpenAISessionUsesLegacyMetadataUserIDSession(t *testing.T) {
-	body := []byte(`{"metadata":{"user_id":"user_xxx_account__session_ac980658-63bd-4fb3-97ba-8da64cb1e344"}}`)
-	resolution := resolveSessionFixture(http.Header{}, body, 101)
-
-	if resolution.SessionID != "claude:ac980658-63bd-4fb3-97ba-8da64cb1e344" {
-		t.Fatalf("SessionID = %q, want legacy Claude session", resolution.SessionID)
-	}
-}
-
-func TestResolveOpenAISessionMetadataSessionOverridesHeader(t *testing.T) {
-	headers := http.Header{"Session-Id": []string{"header-session"}}
-	body := []byte(`{"metadata":{"user_id":"{\"session_id\":\"body-session\"}"}}`)
-	resolution := resolveSessionFixture(headers, body, 101)
-
-	if resolution.SessionID != "claude:body-session" {
-		t.Fatalf("SessionID = %q, want claude:body-session", resolution.SessionID)
-	}
-	if resolution.SessionSource != "metadata_user_id" {
-		t.Fatalf("SessionSource = %q, want metadata_user_id", resolution.SessionSource)
 	}
 }
 
@@ -201,53 +164,5 @@ func TestUpdateSessionStateFromRequestClearsContinuationStateOnAccountChange(t *
 	}
 	if state.LastTurnState != "" {
 		t.Fatalf("expected LastTurnState to be cleared, got %q", state.LastTurnState)
-	}
-}
-
-func TestDeriveAnthropicPromptCacheKey_IgnoresLaterUserEphemeralChanges(t *testing.T) {
-	body1 := []byte(`{
-		"system":[{"type":"text","text":"stable system","cache_control":{"type":"ephemeral"}}],
-		"messages":[
-			{"role":"user","content":[{"type":"text","text":"anchor user","cache_control":{"type":"ephemeral"}}]},
-			{"role":"assistant","content":[{"type":"text","text":"assistant step","cache_control":{"type":"ephemeral"}}]},
-			{"role":"user","content":[{"type":"text","text":"later user one","cache_control":{"type":"ephemeral"}}]}
-		]
-	}`)
-	body2 := []byte(`{
-		"system":[{"type":"text","text":"stable system","cache_control":{"type":"ephemeral"}}],
-		"messages":[
-			{"role":"user","content":[{"type":"text","text":"anchor user","cache_control":{"type":"ephemeral"}}]},
-			{"role":"assistant","content":[{"type":"text","text":"assistant step","cache_control":{"type":"ephemeral"}}]},
-			{"role":"user","content":[{"type":"text","text":"later user two","cache_control":{"type":"ephemeral"}}]}
-		]
-	}`)
-
-	k1 := deriveAnthropicPromptCacheKey(body1)
-	k2 := deriveAnthropicPromptCacheKey(body2)
-	if k1 == "" || k2 == "" {
-		t.Fatalf("expected non-empty keys")
-	}
-	if k1 != k2 {
-		t.Fatalf("expected stable key when only later user ephemeral content changes\nk1=%s\nk2=%s", k1, k2)
-	}
-}
-
-func TestDeriveAnthropicPromptCacheKey_ChangesWhenSystemChanges(t *testing.T) {
-	body1 := []byte(`{
-		"system":[{"type":"text","text":"stable system one","cache_control":{"type":"ephemeral"}}],
-		"messages":[{"role":"user","content":[{"type":"text","text":"anchor user","cache_control":{"type":"ephemeral"}}]}]
-	}`)
-	body2 := []byte(`{
-		"system":[{"type":"text","text":"stable system two","cache_control":{"type":"ephemeral"}}],
-		"messages":[{"role":"user","content":[{"type":"text","text":"anchor user","cache_control":{"type":"ephemeral"}}]}]
-	}`)
-
-	k1 := deriveAnthropicPromptCacheKey(body1)
-	k2 := deriveAnthropicPromptCacheKey(body2)
-	if k1 == "" || k2 == "" {
-		t.Fatalf("expected non-empty keys")
-	}
-	if k1 == k2 {
-		t.Fatalf("expected different keys when system ephemeral content changes")
 	}
 }

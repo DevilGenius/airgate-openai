@@ -129,19 +129,6 @@ func TestTextSafetyRequestCacheReturns429Immediately(t *testing.T) {
 	}
 }
 
-func TestTextSafetyCacheHitOutcomeUsesAnthropicEnvelope(t *testing.T) {
-	outcome := textSafetyCacheHitOutcome(true)
-	if outcome.Upstream.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429", outcome.Upstream.StatusCode)
-	}
-	if got := gjson.GetBytes(outcome.Upstream.Body, "type").String(); got != "error" {
-		t.Fatalf("type = %q, want error", got)
-	}
-	if got := gjson.GetBytes(outcome.Upstream.Body, "error.code").String(); got != textSafetyRateLimitCode {
-		t.Fatalf("error.code = %q, want %q", got, textSafetyRateLimitCode)
-	}
-}
-
 func TestCybersecurityRiskClassificationSetsSafetyRejected(t *testing.T) {
 	failure := classifyResponsesError("invalid_request", "cyber_policy", cybersecurityRiskMessage)
 	if failure == nil || failure.Kind != responsesFailureKindClient || failure.Code != cybersecurityRiskErrorCode {

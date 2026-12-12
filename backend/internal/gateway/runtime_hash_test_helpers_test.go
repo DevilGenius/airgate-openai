@@ -42,7 +42,7 @@ func (g *OpenAIGateway) checkTextSafetyRequest(
 	}
 	safetyHash := textSafetyRequestHash(req, hash)
 	if g.runtimeHash.text.textSafety.contains(safetyHash, time.Now()) {
-		outcome := textSafetyCacheHitOutcome(isAnthropicTextRequest(req, path))
+		outcome := textSafetyCacheHitOutcome()
 		return ctx, &outcome
 	}
 	ctx = withTextRequestHash(ctx, hash)

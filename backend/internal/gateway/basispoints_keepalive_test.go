@@ -20,13 +20,6 @@ import (
 
 func consumeKeepaliveFixture(t *testing.T, protocol string, ctx context.Context, body io.ReadCloser, w http.ResponseWriter) error {
 	t.Helper()
-	if protocol == "anthropic" {
-		outcome, err := translateResponsesSSEToAnthropicSSE(ctx, &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}, w, "claude-sonnet", "gpt-test", nil, "", "", time.Now(), 0, openAISessionResolution{})
-		if err == nil && outcome.Kind != sdk.OutcomeSuccess {
-			err = errors.New(outcome.Reason)
-		}
-		return err
-	}
 	var handler WSEventHandler
 	if protocol == "chat" {
 		handler = newChatCompletionsStreamWriter(w, "gpt-test", 0, "", false, time.Now())
@@ -39,7 +32,7 @@ func consumeKeepaliveFixture(t *testing.T, protocol string, ctx context.Context,
 }
 
 func TestBPSKeepaliveDuringBaselineValidationWait(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		t.Run(protocol, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
@@ -93,7 +86,7 @@ func TestBPSKeepaliveDuringBaselineValidationWait(t *testing.T) {
 }
 
 func TestBPSKeepalivePreservesUncommittedRetry(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		t.Run(protocol, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()

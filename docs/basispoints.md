@@ -1,13 +1,6 @@
 # OAuth Basispoints
 
-在管理后台的 OpenAI 分组编辑页开启「OAuth Basispoints 模式」。默认关闭；
-关闭后，新请求恢复原有 OAuth 转发，不需要重启、数据库迁移或修改账号。
-已开始的请求继续使用进入请求时的配置。
-
-配置使用现有 `plugin_settings.openai.basispoints`，值为字符串 `"true"` / `"false"`。
-Core 删除客户端伪造的 `X-Airgate-*` 控制头，再从实际选中分组签发
-`X-Airgate-Plugin-Openai-Basispoints`。配置随分组读取、更新和路由切换传递；
-API Key 和 Agent Identity 账号不进入 BPS。
+本文描述插件内部的 BPS 传输实现。Core 已移除分组开关，不再签发启用 BPS 的分组控制头。原生执行契约没有 BPS 模板，OAuth 模板只执行 Responses。下述行为限于内部传输测试或显式调用该实现的场景。
 
 ## 模块边界
 
@@ -15,7 +8,6 @@ API Key 和 Agent Identity 账号不进入 BPS。
   JSON Schema 校验和 SSE 转换；无数据库、SDK 或账户依赖。保留参考实现归属及许可证。
 - `backend/internal/gateway/basispoints.go`：复用现有 OAuth 凭据生命周期、账号代理连接池、
   首字节/流空闲超时、客户端协议转换和计费；负责是否尝试 BPS。
-- Core 分组表单：只保存现有插件配置，不新增 SDK 字段或数据库列。
 
 BPS 使用固定 `/basispoints/api/responses` 地址和 Excel 客户端画像。
 请求保留映射后的模型，以 `model_selection: explicit`、`stream: true`、`store: false`
@@ -47,11 +39,11 @@ BPS 的 response ID 不写入普通 OAuth 续接缓存。失败分类、账号�
 ## 思考强度归并与记录
 
 `backend/internal/reasoning` 统一 effort 别名归一化、字段选择和上游映射。
-Responses、Chat、Anthropic 转换及 BAS 共用别名规则：`maximum` → `max`，
+Responses、Chat 及 BAS 共用别名规则：`maximum` → `max`，
 `extra-high` / `very_high` → `xhigh`，`min` → `minimal`，`off` / `disabled` → `none`，
 `mid` / `normal` / `default` → `medium`；兼容大小写及首尾空白。
 
-兼容字段同时出现时，按 `reasoning.effort` > `reasoning_effort` > `output_config.effort`
+兼容字段同时出现时，按 `reasoning.effort` > `reasoning_effort`
 选择第一个非空白字符串。只有 summary 或空 effort 的 reasoning 对象不会遮蔽后续字段。
 未知的非空值不退回其他字段：原生上游继续自行校验，BAS 明确报错。
 
@@ -67,7 +59,7 @@ Responses、Chat、Anthropic 转换及 BAS 共用别名规则：`maximum` → `m
 这是上限，不会提升较低请求档位，也不会给未传 effort 的请求补上默认上限。
 
 BAS 未传 effort 时使用 `medium`。原生映射仅改写已提供的字段，保留既有入口默认规则。
-HTTP、WebSocket、compact 和 Anthropic 转换在发送上游前应用对应映射，不修改原请求字节。
+HTTP、WebSocket 和 compact在发送上游前应用对应映射，不修改原请求字节。
 Core 的普通转发及 Host 转发记录客户端请求的归一化档位；`max` / `ultra` 不被上游降档、
 插件 usage 或续接恢复覆盖。未提供或无法识别的请求档位留空，不从 thinking budget 推定为 high。
 
@@ -92,16 +84,15 @@ BPS 原始响应及账单核对证据。
 同一指标的别名只选一个，显式零值优先；只有总数字段全部缺失时才合计 5m 和 1h TTL 明细，
 不把 TTL 明细再次加到创建总数上。读取和创建被限制在总输入范围内，防止负数和重复计量。
 
-客户端字段遵循各自协议：Responses/Chat 的输入总数包含缓存；Anthropic 的 `input_tokens`
-只包含普通输入，读取和创建另外列出。因此不能把 OpenAI 输入总数与其缓存明细再次相加。
-本地回归覆盖 12 组缓存字段表达（包含缺失/零值）× 3 种协议 × 流式/非流式，以及 Core 分项成本和倍率计算；
-普通 OAuth WebSocket、普通 SSE、Anthropic 转换及 BPS 的无创建字段对照还覆盖缓存读取为
+Responses/Chat 的输入总数包含缓存，不能与其缓存明细再次相加。
+本地回归覆盖缓存字段缺失、显式零值、流式与非流式，以及 Core 分项成本和倍率计算；
+普通 OAuth WebSocket、普通 SSE 及 BPS 的无创建字段对照还覆盖缓存读取为
 0、部分命中、全部命中三种情况。
 这些是模拟报文验证，不代表已取得真实 BPS 账单进行核销。
 
 ## 降级决策
 
-主要回退方式是关闭分组开关。为保证开启后不破坏普通请求，仅保留以下同请求兼容处理：
+插件内部的传输选择规则：
 
 | 情况 | 行为 |
 | --- | --- |
@@ -117,13 +108,11 @@ BPS 原始响应及账单核对证据。
 
 不把所有 403 都解释为模型不支持，也不按模型名称维护易过期的静态白名单。
 HTTPS 图片链接可以使用 BPS；此版本不实现 BPS 附件上传、磁盘中转或隐藏的工具自纠请求。
-入站 WebSocket 是持久双向会话，保持原有直通语义；HTTP Responses / Chat Completions /
-Anthropic Messages 均支持 BPS 的流式和非流式响应。
+入站 WebSocket 是持久双向会话，保持原有直通语义；HTTP Responses / Chat Completions 均支持 BPS 的流式和非流式响应。
 
 `internal/basispoints` 只转换协议，不选号、不维护重试循环。
 网关的 `responseFailureOutcome` 统一处理普通 WS 与 BPS SSE 错误；HTTP 错误共用
-`failureOutcome`。Anthropic 转换在首个实际输出前缓存创建事件和 ping，提前失败不会
-提交 HTTP 200、message_start 或错误帧；输出后仍禁止换号。模型兼容回退与账号换号是不同机制。
+`failureOutcome`。输出后禁止换号。模型兼容回退与账号换号是不同机制。
 输出前网络失败也采用普通模式的重试策略，因此存在上游已开始计算但尚未交付输出的重复消耗可能。
 关停后的会话若只持有 BPS 服务端引用而没有完整历史，应补发完整历史或新建会话；
 不同上游的服务端响应引用不可互换。

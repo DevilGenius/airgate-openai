@@ -40,15 +40,3 @@ func TestSessionStateAndWireHintsAreIsolatedByTrustedIdentity(t *testing.T) {
 		t.Fatal("untrusted request created shared session state")
 	}
 }
-
-func TestAnthropicDigestCannotMatchAnotherIdentity(t *testing.T) {
-	scopeA, scopeB := "user:1:key:11", "user:2:key:11"
-	saveAnthropicDigestSession(8, "digest", "session-a", "", scopeA)
-	defer anthropicDigestStore.Delete(anthropicDigestNamespace(8, scopeA) + "digest")
-	if _, _, found := findAnthropicDigestSession(8, "digest", scopeB); found {
-		t.Fatal("digest crossed user boundary")
-	}
-	if sid, _, found := findAnthropicDigestSession(8, "digest", scopeA); !found || sid != "session-a" {
-		t.Fatal("same identity digest missing")
-	}
-}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
@@ -124,61 +123,4 @@ func (s *codexUsagePersistenceStore) loadSessionState(ctx context.Context, key s
 		return nil, nil
 	}
 	return state, nil
-}
-
-func loadSharedDigest(shared sdk.RuntimeState, key string) (*anthropicDigestEntry, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	value, _, found, err := shared.Get(ctx, sharedStateKey("digest", key))
-	if err != nil {
-		slog.Warn("session_digest_read_failed", "error", err)
-		return nil, false
-	}
-	var entry anthropicDigestEntry
-	if !found || json.Unmarshal([]byte(value), &entry) != nil {
-		return nil, false
-	}
-	return &entry, true
-}
-
-func storeSharedDigest(shared sdk.RuntimeState, key string, entry *anthropicDigestEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	data, err := json.Marshal(entry)
-	if err == nil {
-		_, err = shared.Update(ctx, sharedStateKey("digest", key), func(string) (string, error) { return string(data), nil })
-	}
-	if err != nil {
-		slog.Warn("session_digest_write_failed", "error", err)
-	}
-}
-
-func findSharedDigestSession(shared sdk.RuntimeState, namespace, chain string) (string, string, bool) {
-	keys, chains := make([]string, 0, 64), make([]string, 0, 64)
-	for chain != "" && len(keys) < 64 {
-		keys = append(keys, sharedStateKey("digest", namespace+chain))
-		chains = append(chains, chain)
-		index := strings.LastIndex(chain, "-")
-		if index < 0 {
-			break
-		}
-		chain = chain[:index]
-	}
-	if len(keys) == 0 {
-		return "", "", false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	values, err := shared.GetMany(ctx, keys)
-	if err != nil {
-		slog.Warn("session_digest_read_failed", "error", err)
-		return "", "", false
-	}
-	for i, key := range keys {
-		var entry anthropicDigestEntry
-		if raw := values[key]; raw != "" && json.Unmarshal([]byte(raw), &entry) == nil {
-			return entry.SessionID, chains[i], true
-		}
-	}
-	return "", "", false
 }

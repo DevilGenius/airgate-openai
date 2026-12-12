@@ -20,104 +20,6 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
-// TestIsAnthropicRequest 只认两个权威信号：X-Forwarded-Path + Anthropic-Version 头。
-// body 启发式已废除（见 isAnthropicRequest 注释）。
-func TestIsAnthropicRequest(t *testing.T) {
-	cases := []struct {
-		name    string
-		headers http.Header
-		body    []byte
-		want    bool
-	}{
-		// path 命中 Anthropic
-		{
-			name:    "path=/v1/messages",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/messages"}},
-			body:    []byte(`{"model":"claude","messages":[{"role":"user","content":"hi"}],"max_tokens":4}`),
-			want:    true,
-		},
-		{
-			name:    "path=/v1/messages/count_tokens（子路径）",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/messages/count_tokens"}},
-			body:    []byte(`{"model":"claude","messages":[]}`),
-			want:    true,
-		},
-		{
-			name:    "path=/v1/messages?foo=bar（带 query）",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/messages?foo=bar"}},
-			body:    nil,
-			want:    true,
-		},
-		// 子串匹配防漏点
-		{
-			name:    "path=/v1/messages-custom 非 Anthropic 派生前缀",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/messages-custom"}},
-			body:    nil,
-			want:    false,
-		},
-		{
-			name:    "query 里夹杂 /v1/messages 字样不应触发",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/chat/completions?referer=/v1/messages"}},
-			body:    nil,
-			want:    false,
-		},
-		// path 命中 OpenAI
-		{
-			name:    "path=/v1/chat/completions",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/chat/completions"}},
-			body:    []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],"max_tokens":4}`),
-			want:    false,
-		},
-		{
-			name:    "path=/v1/responses",
-			headers: http.Header{"X-Forwarded-Path": []string{"/v1/responses"}},
-			body:    []byte(`{"model":"gpt-5.4","input":"hi"}`),
-			want:    false,
-		},
-		// 头部兜底
-		{
-			name:    "Anthropic-Version 头",
-			headers: http.Header{"Anthropic-Version": []string{"2023-06-01"}},
-			body:    []byte(`{"model":"claude","messages":[{"role":"user","content":"hi"}],"max_tokens":4}`),
-			want:    true,
-		},
-		// 不再依靠 body 启发——body 有 Anthropic 风味但没 path/header 信号时，默认 OpenAI
-		{
-			name:    "body 有 top-level system 但无 path/header → 默认 OpenAI",
-			headers: nil,
-			body:    []byte(`{"model":"x","system":"You are helpful","messages":[{"role":"user","content":"hi"}],"max_tokens":4}`),
-			want:    false,
-		},
-		{
-			name:    "OpenAI chat.completions 无 path/header（之前会被误判，回归用例）",
-			headers: nil,
-			body:    []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],"max_tokens":8}`),
-			want:    false,
-		},
-		{
-			name:    "OpenAI vision 带 content block 数组（以前会误判）",
-			headers: nil,
-			body:    []byte(`{"model":"gpt-4-vision","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"..."}}]}],"max_tokens":4}`),
-			want:    false,
-		},
-		{
-			name:    "空 body + 无 headers",
-			headers: nil,
-			body:    nil,
-			want:    false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := &sdk.ForwardRequest{Headers: tc.headers, Body: tc.body}
-			if got := isAnthropicRequest(req); got != tc.want {
-				t.Errorf("isAnthropicRequest() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestApplyContinuationStateBackfillsPreviousResponseIDForToolOutput(t *testing.T) {
 	reqBody := map[string]any{
 		"input": []any{
@@ -760,28 +662,6 @@ func TestApplySessionFieldsHashesLongPromptCacheKey(t *testing.T) {
 	}
 }
 
-func TestInjectAnthropicPromptCacheKeyHashesLongKey(t *testing.T) {
-	key := strings.Repeat("a", maxUpstreamPromptCacheKeyLength+6)
-	body := []byte(`{"model":"gpt-5.5","input":[]}`)
-
-	got := injectAnthropicPromptCacheKey(body, anthropicStrategyGenericAPIKey, openAISessionResolution{PromptCacheKey: key})
-
-	if normalized := gjson.GetBytes(got, "prompt_cache_key").String(); normalized != upstreamPromptCacheKey(key) {
-		t.Fatalf("prompt_cache_key = %q, want %q; body=%s", normalized, upstreamPromptCacheKey(key), got)
-	}
-}
-
-func TestInjectAnthropicPromptCacheKeyNormalizesExistingOAuthKey(t *testing.T) {
-	key := strings.Repeat("o", maxUpstreamPromptCacheKeyLength+6)
-	body := []byte(fmt.Sprintf(`{"model":"gpt-5.5","input":[],"prompt_cache_key":%q}`, key))
-
-	got := injectAnthropicPromptCacheKey(body, anthropicStrategyOAuth, openAISessionResolution{})
-
-	if normalized := gjson.GetBytes(got, "prompt_cache_key").String(); normalized != upstreamPromptCacheKey(key) {
-		t.Fatalf("prompt_cache_key = %q, want %q; body=%s", normalized, upstreamPromptCacheKey(key), got)
-	}
-}
-
 func TestNormalizeOpenAIServiceTier_FastIsPriority(t *testing.T) {
 	if got := normalizeOpenAIServiceTier("fast"); got != "priority" {
 		t.Fatalf("normalizeOpenAIServiceTier(fast) = %q, want priority", got)
@@ -825,15 +705,12 @@ func TestEnsureResponsesDefaultsNormalizesExistingMaxReasoningEffort(t *testing.
 	}
 }
 
-func TestEnsureResponsesDefaultsUsesOutputConfigMaxEffort(t *testing.T) {
+func TestEnsureResponsesDefaultsIgnoresForeignEffort(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.5","input":"hi","output_config":{"effort":"max"}}`)
 	result := ensureResponsesDefaultsWithTier(body, "")
 
-	if got := gjson.GetBytes(result, "reasoning.effort").String(); got != "max" {
-		t.Fatalf("reasoning.effort = %q, want max; body=%s", got, result)
-	}
-	if gjson.GetBytes(result, "output_config").Exists() {
-		t.Fatalf("output_config should be stripped from upstream body: %s", result)
+	if gjson.GetBytes(result, "reasoning.effort").Exists() || gjson.GetBytes(result, "output_config").Exists() {
+		t.Fatalf("foreign control should not set upstream effort: %s", result)
 	}
 }
 
@@ -1000,8 +877,8 @@ func TestApplyOpenAIWireReasoningEffortClampsUnsupportedLevels(t *testing.T) {
 	if got := gjson.GetBytes(result, "reasoning_effort").String(); got != "xhigh" {
 		t.Fatalf("reasoning_effort = %q, want xhigh; body=%s", got, result)
 	}
-	if got := gjson.GetBytes(result, "output_config.effort").String(); got != "xhigh" {
-		t.Fatalf("output_config.effort = %q, want xhigh; body=%s", got, result)
+	if got := gjson.GetBytes(result, "output_config.effort").String(); got != "maximum" {
+		t.Fatalf("foreign effort was rewritten: %s", result)
 	}
 }
 
@@ -1033,8 +910,8 @@ func TestApplyOpenAIWireReasoningEffortMapsGPT56UltraAtWireBoundary(t *testing.T
 	if got := gjson.GetBytes(result, "reasoning_effort").String(); got != "max" {
 		t.Fatalf("reasoning_effort = %q, want max; body=%s", got, result)
 	}
-	if got := gjson.GetBytes(result, "output_config.effort").String(); got != "max" {
-		t.Fatalf("output_config.effort = %q, want max; body=%s", got, result)
+	if got := gjson.GetBytes(result, "output_config.effort").String(); got != "maximum" {
+		t.Fatalf("foreign effort was rewritten: %s", result)
 	}
 }
 
@@ -1169,13 +1046,6 @@ func TestHasJSONKeyToken_EffortKey(t *testing.T) {
 	}
 }
 
-func TestHasJSONKeyToken_OutputConfigKey(t *testing.T) {
-	body := []byte(`{"output_config":{"effort":"max"}}`)
-	if !hasJSONKeyToken(body, jsonOutputConfigKey) {
-		t.Fatal(`expected "output_config" key to be found`)
-	}
-}
-
 func TestHasJSONKeyToken_ReasoningEffortKey(t *testing.T) {
 	body := []byte(`{"reasoning_effort":"high"}`)
 	if !hasJSONKeyToken(body, jsonReasoningEffortKey) {
@@ -1193,7 +1063,6 @@ func TestHasOpenAIReasoningEffortHint_Positive(t *testing.T) {
 		body []byte
 	}{
 		{"reasoning_effort flat", []byte(`{"reasoning_effort":"high"}`)},
-		{"output_config", []byte(`{"output_config":{"effort":"max"}}`)},
 		{"reasoning + effort", []byte(`{"reasoning":{"effort":"low"}}`)},
 		{"all three", []byte(`{"reasoning":{"effort":"low"},"reasoning_effort":"high","output_config":{"effort":"max"}}`)},
 	}
@@ -1233,7 +1102,6 @@ func TestHasOpenAIReasoningDefaultsHint_Positive(t *testing.T) {
 	}{
 		{"reasoning key", []byte(`{"reasoning":{"summary":"auto"}}`)},
 		{"reasoning_effort key", []byte(`{"reasoning_effort":"high"}`)},
-		{"output_config key", []byte(`{"output_config":{}}`)},
 		{"reasoning + effort", []byte(`{"reasoning":{"effort":"low"}}`)},
 	}
 	for _, tc := range cases {
@@ -1268,7 +1136,7 @@ func TestHasOpenAIReasoningDefaultsHint_Negative(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestOpenAIReasoningEffortFromRequest_Priority(t *testing.T) {
-	// reasoning.effort > reasoning_effort > output_config.effort
+	// reasoning.effort > reasoning_effort
 	t.Run("reasoning.effort over reasoning_effort", func(t *testing.T) {
 		body := []byte(`{"reasoning":{"effort":"high"},"reasoning_effort":"low"}`)
 		if got := openAIReasoningEffortFromRequest(body); got != "high" {
@@ -1302,10 +1170,10 @@ func TestOpenAIReasoningEffortFromRequest_AllPaths(t *testing.T) {
 			t.Fatalf("got %q, want low", got)
 		}
 	})
-	t.Run("output_config.effort path", func(t *testing.T) {
+	t.Run("ignores foreign effort", func(t *testing.T) {
 		body := []byte(`{"output_config":{"effort":"max"}}`)
-		if got := openAIReasoningEffortFromRequest(body); got != "max" {
-			t.Fatalf("got %q, want max", got)
+		if got := openAIReasoningEffortFromRequest(body); got != "" {
+			t.Fatalf("got %q, want empty", got)
 		}
 	})
 	t.Run("no reasoning at all", func(t *testing.T) {
@@ -1327,7 +1195,7 @@ func TestOpenAIReasoningEffortFromRequest_NormalizesAliases(t *testing.T) {
 		{"ultra → ultra", []byte(`{"reasoning_effort":"ultra"}`), "ultra"},
 		{"min → minimal", []byte(`{"reasoning":{"effort":"min"}}`), "minimal"},
 		{"off → none", []byte(`{"reasoning":{"effort":"off"}}`), "none"},
-		{"disabled → none", []byte(`{"output_config":{"effort":"disabled"}}`), "none"},
+		{"disabled → none", []byte(`{"reasoning_effort":"disabled"}`), "none"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1569,18 +1437,15 @@ func TestEnsureResponsesDefaultsPreservesToolControlWithoutTools(t *testing.T) {
 	}
 }
 
-func TestWrapAsResponsesAPIUsesOutputConfigMaxEffort(t *testing.T) {
+func TestWrapAsResponsesAPIIgnoresForeignEffort(t *testing.T) {
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"max"}}`)
 	result, err := wrapAsResponsesAPI(body, "gpt-5.4")
 	if err != nil {
 		t.Fatalf("wrapAsResponsesAPI: %v", err)
 	}
 
-	if got := gjson.GetBytes(result, "reasoning.effort").String(); got != "max" {
-		t.Fatalf("reasoning.effort = %q, want max; body=%s", got, result)
-	}
-	if gjson.GetBytes(result, "output_config").Exists() {
-		t.Fatalf("output_config should not be forwarded: %s", result)
+	if gjson.GetBytes(result, "reasoning.effort").Exists() || gjson.GetBytes(result, "output_config").Exists() {
+		t.Fatalf("foreign effort should not be forwarded: %s", result)
 	}
 }
 

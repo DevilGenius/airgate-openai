@@ -17,12 +17,6 @@ func (s *chatCompletionsStreamWriter) basispointsKeepalive() []byte {
 	return append(frame, '\n', '\n')
 }
 
-type anthropicBasispointsKeepalive struct{}
-
-func (anthropicBasispointsKeepalive) basispointsKeepalive() []byte {
-	return []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n")
-}
-
 // The normal response consumer is the only writer. A synthetic heartbeat cannot
 // commit a retryable attempt, change timing/usage, or classify model progress.
 func handleBasispointsKeepalive(kind string, w http.ResponseWriter, started bool, encoder basispointsKeepaliveEncoder) (bool, error) {

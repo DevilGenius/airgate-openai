@@ -16,7 +16,7 @@ import (
 
 const maxErrorResponseBodyBytes = 1 << 20
 
-// 统一错误分类工具（跨 OpenAI / Anthropic 协议共用）。
+// 统一错误分类工具。
 //
 // 新契约：插件用 OutcomeKind 向 Core 表达判决。classifyHTTPFailure / classifyMessage
 // 是所有错误路径的唯一分类入口。
@@ -70,17 +70,6 @@ func classifyHTTPFailure(statusCode int, message string) sdk.OutcomeKind {
 	return sdk.OutcomeSuccess
 }
 
-// classifyAnthropicBody 从 Anthropic 错误响应体（400 可能是账号级）归一化 OutcomeKind。
-func classifyAnthropicBody(statusCode int, body []byte) sdk.OutcomeKind {
-	msg := gjson.GetBytes(body, "error.message").String()
-	if msg == "" {
-		msg = string(body)
-	}
-	return classifyHTTPFailureResponse(statusCode, body, msg)
-}
-
-// classifyHTTPFailureResponse 在通用 HTTP 分类基础上读取结构化错误体。
-// 传输层只提交完整上游响应，不感知具体账号处置策略。
 func classifyHTTPFailureResponse(statusCode int, body []byte, message string) sdk.OutcomeKind {
 	if statusCode >= 400 {
 		if rejection, ok := parseExplicitUpstreamError(body); ok && isExplicitTextHashRejectionCode(rejection.Code) {
@@ -279,42 +268,8 @@ func isModelUnsupportedText(parts ...string) bool {
 		strings.Contains(combined, "invalid model")
 }
 
-// anthropicErrorType 根据 HTTP 状态码返回 Anthropic 错误类型。
-func anthropicErrorType(statusCode int) string {
-	switch statusCode {
-	case 400:
-		return "invalid_request_error"
-	case 401:
-		return "authentication_error"
-	case 403:
-		return "permission_error"
-	case 404:
-		return "not_found_error"
-	case 422:
-		return "invalid_model_error"
-	case 429:
-		return "rate_limit_error"
-	case 529:
-		return "overloaded_error"
-	default:
-		return "api_error"
-	}
-}
-
-func anthropicErrorJSON(errType, message string) []byte {
-	return anthropicErrorJSONWithCode(errType, "", message)
-}
-
-// anthropicErrorJSONWithCode 透传可机器读的 error.code（例如 safety_rejected）。
-// 仅当 code 非空时才输出该字段，避免影响既有不带 code 的回包。
-func anthropicErrorJSONWithCode(errType, code, message string) []byte {
-	out := `{"type":"error","error":{"type":"","message":""}}`
-	out, _ = sjson.Set(out, "error.type", errType)
-	out, _ = sjson.Set(out, "error.message", message)
-	if code != "" {
-		out, _ = sjson.Set(out, "error.code", code)
-	}
-	return []byte(out)
+func extractOpenAIErrorMessage(body []byte) string {
+	return gjson.GetBytes(body, "error.message").String()
 }
 
 func openAIErrorJSON(errType, code, message string) []byte {

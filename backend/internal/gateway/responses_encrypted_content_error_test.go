@@ -33,7 +33,7 @@ func TestReceiveWSResponseReturnsEncryptedContentErrorDetails(t *testing.T) {
 		if failure.outcomeKind() != sdk.OutcomeClientError || failure.failoverScopeForKind(failure.outcomeKind()) != sdk.FailoverScopeNone {
 			t.Fatalf("WebSocket verification failure permits failover: %+v", failure)
 		}
-		if canReplayContinuationAnchor(result.Err) || isPreviousResponseNotFoundError(result.Err) || isFunctionCallOutputWithoutCallErrorResult(result.Err) {
+		if failure.isContinuationAnchorError() || isPreviousResponseNotFoundError(result.Err) || isFunctionCallOutputWithoutCallErrorResult(result.Err) {
 			t.Fatalf("WebSocket verification failure permits continuation recovery: %+v", failure)
 		}
 		if failure.StatusCode != http.StatusBadRequest || string(failure.openAIErrorBody(failure.codeOrKind())) != errorBody {
@@ -61,7 +61,7 @@ func TestInvalidEncryptedContentCodePreventsOtherRecovery(t *testing.T) {
 		if outcome.Kind != sdk.OutcomeClientError || outcome.FailoverScope != sdk.FailoverScopeNone || outcome.SafetyRejected {
 			t.Fatalf("explicit verification code permits retry or account penalty: %+v", outcome)
 		}
-		if canReplayContinuationAnchor(failure) {
+		if failure.isContinuationAnchorError() {
 			t.Fatalf("explicit verification code permits continuation replay: %+v", failure)
 		}
 		if outcomeIsPreviousResponseNotFound(outcome) || outcomeIsFunctionCallOutputWithoutCall(outcome) || isContextWindowExceededForwardResult(outcome, failure) {

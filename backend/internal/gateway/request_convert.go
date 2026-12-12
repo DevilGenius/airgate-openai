@@ -16,7 +16,6 @@ var (
 	jsonEffortKey          = []byte(`"effort"`)
 	jsonReasoningKey       = []byte(`"reasoning"`)
 	jsonReasoningEffortKey = []byte(`"reasoning_effort"`)
-	jsonOutputConfigKey    = []byte(`"output_config"`)
 
 	// Native upstream maximum: xhigh, max, or ultra. This is a ceiling,
 	// not a default request value. BAS applies its own independent limit.
@@ -89,7 +88,7 @@ func rewriteOpenAIReasoningEffort(body []byte, modelID string) ([]byte, error) {
 		modelID = gjson.GetBytes(body, "model").String()
 	}
 	return reasoning.RewriteFields(body, oauthReasoningRewriterForModel(modelID),
-		"reasoning.effort", "reasoning_effort", "output_config.effort")
+		"reasoning.effort", "reasoning_effort")
 }
 
 func oauthReasoningRewriterForModel(modelID string) reasoning.OAuth {
@@ -152,14 +151,12 @@ func isJSONWhitespace(b byte) bool {
 
 func hasOpenAIReasoningEffortHint(body []byte) bool {
 	return hasJSONKeyToken(body, jsonReasoningEffortKey) ||
-		hasJSONKeyToken(body, jsonOutputConfigKey) ||
 		(hasJSONKeyToken(body, jsonReasoningKey) && hasJSONKeyToken(body, jsonEffortKey))
 }
 
 func hasOpenAIReasoningDefaultsHint(body []byte) bool {
 	return hasJSONKeyToken(body, jsonReasoningKey) ||
-		hasJSONKeyToken(body, jsonReasoningEffortKey) ||
-		hasJSONKeyToken(body, jsonOutputConfigKey)
+		hasJSONKeyToken(body, jsonReasoningEffortKey)
 }
 
 func openAIReasoningEffortFromRequestAfterHint(body []byte) string {

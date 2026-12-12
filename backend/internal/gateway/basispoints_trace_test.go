@@ -18,7 +18,7 @@ import (
 
 func TestBasispointsFinalErrorTraceAcrossProtocols(t *testing.T) {
 	failed := `{"type":"response.failed","sequence_number":73,"response":{"id":"resp_trace","status":"failed","error":{"code":"server_error","message":"trace fixture"},"output":[{"type":"function_call","call_id":"native-call","name":"native_tool","arguments":"{}"}]}}`
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		for _, stream := range []bool{false, true} {
 			for _, scenario := range []string{"http", "failed", "error", "non_sse", "malformed", "eof", "success", "disabled", "validation"} {
 				t.Run(fmt.Sprintf("%s/stream=%t/%s", protocol, stream, scenario), func(t *testing.T) {
@@ -28,12 +28,9 @@ func TestBasispointsFinalErrorTraceAcrossProtocols(t *testing.T) {
 					req.Headers.Set("Content-Type", "application/json")
 					req.DispatchPlan = sdk.DispatchPlan{WireModel: req.Model}
 					switch protocol {
-					case "chat", "anthropic":
+					case "chat":
 						req.Body = []byte(`{"model":"gpt-5.6-sol","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`)
 						path := "/v1/chat/completions"
-						if protocol == "anthropic" {
-							path = "/v1/messages"
-						}
 						req.Headers.Set("X-Airgate-Request-Path", path)
 					}
 					if scenario == "validation" {

@@ -72,7 +72,6 @@ func TestReasoningFieldPrecedenceAcrossTransports(t *testing.T) {
 		{"nested wins", `"reasoning":{"effort":" ULTRA "},"reasoning_effort":"low","output_config":{"effort":"high"}`, " ULTRA ", "max", "xhigh"},
 		{"summary only", `"reasoning":{"summary":"auto"},"reasoning_effort":"high"`, "high", "high", "high"},
 		{"blank nested", `"reasoning":{"effort":" "},"reasoning_effort":"max"`, "max", "max", "xhigh"},
-		{"output fallback", `"reasoning":{},"reasoning_effort":" ","output_config":{"effort":"normal"}`, "normal", "medium", "medium"},
 		{"minimal", `"reasoning":{"effort":"min"}`, "min", "none", "low"},
 		{"none", `"reasoning_effort":"off"`, "off", "none", "low"},
 	} {

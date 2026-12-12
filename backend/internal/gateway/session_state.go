@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -97,9 +96,6 @@ func resolvePromptCacheKeyFromBody(body []byte) string {
 	if key := strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()); key != "" {
 		return key
 	}
-	if key := deriveAnthropicPromptCacheKey(body); key != "" {
-		return key
-	}
 	return ""
 }
 
@@ -129,9 +125,6 @@ func resolveSessionIDFromBody(body []byte) string {
 		return ""
 	}
 	if userID := strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String()); userID != "" {
-		if sid := sessionIDFromMetadataUserID(userID); sid != "" {
-			return sid
-		}
 		if !looksLikeJSONObject(userID) {
 			return userID
 		}
@@ -150,72 +143,6 @@ func looksLikeJSONObject(value string) bool {
 	return strings.HasPrefix(strings.TrimSpace(value), "{")
 }
 
-func sessionIDFromMetadataUserID(userID string) string {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return ""
-	}
-	if strings.HasPrefix(userID, "{") {
-		if sid := strings.TrimSpace(gjson.Get(userID, "session_id").String()); sid != "" {
-			return "claude:" + sid
-		}
-		return ""
-	}
-	const marker = "_session_"
-	if idx := strings.LastIndex(userID, marker); idx >= 0 {
-		if sid := strings.TrimSpace(userID[idx+len(marker):]); sid != "" {
-			return "claude:" + sid
-		}
-	}
-	return ""
-}
-
-func deriveAnthropicPromptCacheKey(body []byte) string {
-	root := gjson.ParseBytes(body)
-	if !root.Get("messages").IsArray() {
-		return ""
-	}
-
-	var parts []string
-	if system := root.Get("system"); system.IsArray() {
-		for _, item := range system.Array() {
-			if item.Get("cache_control.type").String() == "ephemeral" {
-				if text := strings.TrimSpace(item.Get("text").String()); text != "" {
-					parts = append(parts, "system:"+text)
-				}
-			}
-		}
-	}
-	firstUserAnchor := ""
-	for _, msg := range root.Get("messages").Array() {
-		role := msg.Get("role").String()
-		for _, item := range msg.Get("content").Array() {
-			if item.Get("cache_control.type").String() == "ephemeral" {
-				if text := strings.TrimSpace(item.Get("text").String()); text != "" {
-					if role == "user" {
-						if firstUserAnchor == "" {
-							firstUserAnchor = text
-						}
-						continue
-					}
-					if role == "assistant" {
-						parts = append(parts, role+":"+text)
-					}
-				}
-			}
-		}
-	}
-	if firstUserAnchor != "" {
-		parts = append(parts, "user_anchor:"+firstUserAnchor)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	joined := strings.Join(parts, "\n")
-	sum := sha256.Sum256([]byte("anthropic-cache:" + joined))
-	return fmt.Sprintf("anthropic-cache-%x", sum[:16])
-}
-
 type openAISessionResolution struct {
 	StateError      error
 	Scope           string
@@ -227,8 +154,6 @@ type openAISessionResolution struct {
 	LastTurnState   string
 	AccountID       int64
 	FromStoredState bool
-	DigestChain     string
-	MatchedDigest   string
 	SessionSource   string
 }
 
@@ -517,177 +442,6 @@ func resolveOpenAISessionWithScope(headers http.Header, body []byte, accountID i
 }
 
 var sessionStateStore = newSessionStateMemoryStore(sessionStateMemoryTTL, sessionStateMemoryMaxEntries)
-
-const (
-	anthropicDigestCacheMaxSize = 20000
-	anthropicDigestCacheTTL     = time.Hour
-)
-
-var anthropicDigestStore = newAnthropicDigestCache(anthropicDigestCacheMaxSize, anthropicDigestCacheTTL)
-
-type anthropicDigestEntry struct {
-	SessionID string
-	UpdatedAt time.Time
-}
-
-type anthropicDigestCacheNode struct {
-	key   string
-	entry *anthropicDigestEntry
-}
-
-type anthropicDigestCache struct {
-	shared  sdk.RuntimeState
-	mu      sync.Mutex
-	ll      *list.List
-	items   map[string]*list.Element
-	maxSize int
-	ttl     time.Duration
-}
-
-func newAnthropicDigestCache(maxSize int, ttl time.Duration) *anthropicDigestCache {
-	return &anthropicDigestCache{
-		ll:      list.New(),
-		items:   make(map[string]*list.Element),
-		maxSize: maxSize,
-		ttl:     ttl,
-	}
-}
-
-func (c *anthropicDigestCache) Load(key string) (*anthropicDigestEntry, bool) {
-	if c.shared != nil {
-		return loadSharedDigest(c.shared, key)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	el, ok := c.items[key]
-	if !ok {
-		return nil, false
-	}
-	node := el.Value.(*anthropicDigestCacheNode)
-	if c.ttl > 0 && time.Since(node.entry.UpdatedAt) > c.ttl {
-		c.ll.Remove(el)
-		delete(c.items, key)
-		return nil, false
-	}
-	c.ll.MoveToFront(el)
-	return node.entry, true
-}
-
-func (c *anthropicDigestCache) Store(key string, entry *anthropicDigestEntry) {
-	if c.shared != nil {
-		storeSharedDigest(c.shared, key, entry)
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el, ok := c.items[key]; ok {
-		c.ll.MoveToFront(el)
-		el.Value.(*anthropicDigestCacheNode).entry = entry
-		return
-	}
-	el := c.ll.PushFront(&anthropicDigestCacheNode{key: key, entry: entry})
-	c.items[key] = el
-	for c.maxSize > 0 && c.ll.Len() > c.maxSize {
-		oldest := c.ll.Back()
-		if oldest == nil {
-			break
-		}
-		c.ll.Remove(oldest)
-		delete(c.items, oldest.Value.(*anthropicDigestCacheNode).key)
-	}
-}
-
-func (c *anthropicDigestCache) Delete(key string) {
-	if c.shared != nil {
-		return
-	} // Prefixes remain valid until TTL; never delete a concurrent process's newer chain.
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el, ok := c.items[key]; ok {
-		c.ll.Remove(el)
-		delete(c.items, key)
-	}
-}
-
-func shortHashBytes(data []byte) string {
-	sum := sha256.Sum256(data)
-	return fmt.Sprintf("%x", sum[:4])
-}
-
-func buildAnthropicDigestChain(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
-	root := gjson.ParseBytes(body)
-	var parts []string
-
-	system := root.Get("system")
-	if system.Exists() && system.Raw != "" && system.Raw != "null" {
-		parts = append(parts, "s:"+shortHashBytes([]byte(system.Raw)))
-	}
-	for _, msg := range root.Get("messages").Array() {
-		role := msg.Get("role").String()
-		prefix := "u"
-		if role == "assistant" {
-			prefix = "a"
-		}
-		content := msg.Get("content").Raw
-		if strings.TrimSpace(content) == "" {
-			continue
-		}
-		parts = append(parts, prefix+":"+shortHashBytes([]byte(content)))
-	}
-	return strings.Join(parts, "-")
-}
-
-func anthropicDigestNamespace(accountID int64, scopes ...string) string {
-	if len(scopes) > 0 {
-		return fmt.Sprintf("v2:%s:%d|", scopes[0], accountID)
-	}
-	return fmt.Sprintf("%d|", accountID)
-}
-
-func saveAnthropicDigestSession(accountID int64, digestChain, sessionID, oldDigestChain string, scopes ...string) {
-	if len(scopes) > 0 && strings.HasPrefix(scopes[0], "anonymous:") {
-		return
-	}
-	if accountID <= 0 || digestChain == "" || sessionID == "" {
-		return
-	}
-	ns := anthropicDigestNamespace(accountID, scopes...)
-	key := ns + digestChain
-	anthropicDigestStore.Store(key, &anthropicDigestEntry{
-		SessionID: sessionID,
-		UpdatedAt: time.Now().UTC(),
-	})
-	if oldDigestChain != "" && oldDigestChain != digestChain {
-		anthropicDigestStore.Delete(ns + oldDigestChain)
-	}
-}
-
-func findAnthropicDigestSession(accountID int64, digestChain string, scopes ...string) (sessionID string, matchedChain string, found bool) {
-	if len(scopes) > 0 && strings.HasPrefix(scopes[0], "anonymous:") {
-		return "", "", false
-	}
-	if accountID <= 0 || digestChain == "" {
-		return "", "", false
-	}
-	ns := anthropicDigestNamespace(accountID, scopes...)
-	if anthropicDigestStore.shared != nil {
-		return findSharedDigestSession(anthropicDigestStore.shared, ns, digestChain)
-	}
-	chain := digestChain
-	for {
-		if entry, ok := anthropicDigestStore.Load(ns + chain); ok && entry != nil {
-			return entry.SessionID, chain, true
-		}
-		i := strings.LastIndex(chain, "-")
-		if i < 0 {
-			return "", "", false
-		}
-		chain = chain[:i]
-	}
-}
 
 func cloneSessionState(state *openAISessionState) *openAISessionState {
 	if state == nil {

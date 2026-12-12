@@ -48,14 +48,10 @@ func forwardUnifiedBPSBillingTest(t *testing.T, protocol serviceTierTestProtocol
 	req.Headers.Set("X-Airgate-Service-Tier", group)
 	req.DispatchPlan = sdk.DispatchPlan{SchedulingModel: req.Model, WireModel: req.Model}
 	payload := map[string]any{"model": req.Model, "stream": protocol.stream}
-	if protocol.chat || protocol.anthropic {
+	if protocol.chat {
 		payload["messages"] = []any{map[string]any{"role": "user", "content": "hello"}}
 	} else {
 		payload["input"] = "hello"
-	}
-	if protocol.anthropic {
-		payload["model"] = "claude-sonnet-4-6"
-		payload["max_tokens"] = 128
 	}
 	if requested != "" {
 		payload["service_tier"] = requested

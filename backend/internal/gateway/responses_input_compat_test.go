@@ -199,25 +199,6 @@ func TestNormalizeResponsesToolCompatibilityDropsChatToolCallWithEmptyName(t *te
 	}
 }
 
-func TestFinalizeAnthropicResponsesBodyDropsToolUseWithEmptyName(t *testing.T) {
-	body := []byte(`{
-		"model":"claude-sonnet-4-6",
-		"max_tokens":64,
-		"messages":[
-			{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"","input":{"path":"a.go"}}]},
-			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok"}]}
-		]
-	}`)
-
-	converted := convertAnthropicRequestToResponses(body, "gpt-5.4", "")
-	got := finalizeAnthropicResponsesBody(converted, body, "")
-	for _, item := range gjson.GetBytes(got, "input").Array() {
-		if typ := item.Get("type").String(); typ == "function_call" || typ == "function_call_output" {
-			t.Fatalf("invalid Anthropic tool replay was not removed: %s", got)
-		}
-	}
-}
-
 func BenchmarkNormalizeResponsesToolCompatibilityTextOnly(b *testing.B) {
 	body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + strings.Repeat("hello world ", 4096) + `"}]}]}`)
 	b.ReportAllocs()

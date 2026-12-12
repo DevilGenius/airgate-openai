@@ -24,9 +24,6 @@ func TestClassifyResponsesFailureContextWindow(t *testing.T) {
 	if failure.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unexpected status %d", failure.StatusCode)
 	}
-	if failure.AnthropicErrorType != "invalid_request_error" {
-		t.Fatalf("unexpected anthropic error type %q", failure.AnthropicErrorType)
-	}
 	if failure.Code != "context_too_large" {
 		t.Fatalf("unexpected code %q", failure.Code)
 	}
@@ -251,7 +248,7 @@ func TestEncryptedContentVerificationFailuresReturnClientError(t *testing.T) {
 		if outcome.Kind != sdk.OutcomeClientError || outcome.FailoverScope != sdk.FailoverScopeNone || outcome.SafetyRejected || string(outcome.Upstream.Body) != string(body) {
 			t.Fatalf("HTTP verification failure must return the error without failover: %+v", outcome)
 		}
-		if failure.outcomeKind() != sdk.OutcomeClientError || !failure.shouldReturnClientError() || canReplayContinuationAnchor(failure) || failure.isSafetyRejected() {
+		if failure.outcomeKind() != sdk.OutcomeClientError || !failure.shouldReturnClientError() || failure.isContinuationAnchorError() || failure.isSafetyRejected() {
 			t.Fatalf("verification failure must return a client error without recovery: %+v", failure)
 		}
 	}
@@ -446,14 +443,6 @@ func TestClassifyHTTPFailureTreatsDisabled400AsAccountDead(t *testing.T) {
 	got := classifyHTTPFailure(400, "Organization disabled due to policy violation")
 	if got != sdk.OutcomeAccountDead {
 		t.Fatalf("expected AccountDead, got %v", got)
-	}
-}
-
-func TestClassifyAnthropicBodyTreatsUsageLimit403AsRateLimited(t *testing.T) {
-	body := []byte(`{"error":{"message":"The usage limit has been reached. Try again later."}}`)
-	got := classifyAnthropicBody(403, body)
-	if got != sdk.OutcomeAccountRateLimited {
-		t.Fatalf("expected AccountRateLimited, got %v", got)
 	}
 }
 

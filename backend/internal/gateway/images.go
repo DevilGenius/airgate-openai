@@ -60,11 +60,11 @@ var imageDownloadHTTPClient = newImageDownloadHTTPClient()
 
 func imageSafetyFailure() *responsesFailureError {
 	return &responsesFailureError{
-		Kind:               responsesFailureKindClient,
-		StatusCode:         http.StatusBadRequest,
-		AnthropicErrorType: "invalid_request_error",
-		Code:               imageSafetyInvalidRequestCode,
-		Message:            imageSafetyInvalidRequestMessage,
+		Kind:       responsesFailureKindClient,
+		StatusCode: http.StatusBadRequest,
+
+		Code:    imageSafetyInvalidRequestCode,
+		Message: imageSafetyInvalidRequestMessage,
 	}
 }
 
@@ -78,7 +78,7 @@ func isImageSafetyRejectionText(values ...string) bool {
 }
 
 func normalizeImageSafetyFailure(failure *responsesFailureError) *responsesFailureError {
-	if failure == nil || !isImageSafetyRejectionText(failure.AnthropicErrorType, failure.Code, failure.Message) {
+	if failure == nil || !isImageSafetyRejectionText(failure.Code, failure.Message) {
 		return failure
 	}
 	return imageSafetyFailure()
@@ -2985,11 +2985,11 @@ func classifyAsyncImageTaskFailure(body []byte) error {
 	}
 	if isImageSafetyRejectionText(reason) {
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               "safety_rejected",
-			Message:            reason,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    "safety_rejected",
+			Message: reason,
 		}
 	}
 	return fmt.Errorf("异步图片任务失败: %s", reason)

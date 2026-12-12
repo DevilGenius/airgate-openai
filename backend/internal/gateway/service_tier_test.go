@@ -17,12 +17,11 @@ import (
 )
 
 type serviceTierTestProtocol struct {
-	name      string
-	path      string
-	stream    bool
-	chat      bool
-	anthropic bool
-	compact   bool
+	name    string
+	path    string
+	stream  bool
+	chat    bool
+	compact bool
 }
 
 var serviceTierTestProtocols = []serviceTierTestProtocol{
@@ -31,8 +30,6 @@ var serviceTierTestProtocols = []serviceTierTestProtocol{
 	{name: "compact-sse", path: "/v1/responses", stream: true, compact: true},
 	{name: "chat-json", path: "/v1/chat/completions", chat: true},
 	{name: "chat-sse", path: "/v1/chat/completions", chat: true, stream: true},
-	{name: "anthropic-json", path: "/v1/messages", anthropic: true},
-	{name: "anthropic-sse", path: "/v1/messages", anthropic: true, stream: true},
 }
 
 func TestAPIKeyServiceTierForwardingAndBilling(t *testing.T) {
@@ -84,25 +81,24 @@ func TestAPIKeyServiceTierForwardingAndBilling(t *testing.T) {
 
 func TestAPIKeyServiceTierTerminalEvents(t *testing.T) {
 	for _, terminal := range []string{"response.done", "response.incomplete", "response.failed"} {
-		for _, protocol := range []serviceTierTestProtocol{serviceTierTestProtocols[1], serviceTierTestProtocols[6]} {
-			for _, tc := range []struct {
-				requested, reported, billed string
-				multiplier                  float64
-			}{
-				{"default", "priority", "priority", 2},
-				{"priority", "default", "", 1},
-				{"priority", "priority", "priority", 2},
-				{"fast", "default", "", 1},
-				{"fast", "priority", "priority", 2},
-				{"fast", "flex", "flex", 0.5},
-				{"flex", "default", "", 1},
-				{"flex", "priority", "priority", 2},
-			} {
-				t.Run(protocol.name+"/"+terminal+"/"+tc.requested+"/"+tc.reported, func(t *testing.T) {
-					outcome, _ := forwardServiceTierTest(t, protocol, tc.requested, tc.reported, terminal, "")
-					assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
-				})
-			}
+		protocol := serviceTierTestProtocols[1]
+		for _, tc := range []struct {
+			requested, reported, billed string
+			multiplier                  float64
+		}{
+			{"default", "priority", "priority", 2},
+			{"priority", "default", "", 1},
+			{"priority", "priority", "priority", 2},
+			{"fast", "default", "", 1},
+			{"fast", "priority", "priority", 2},
+			{"fast", "flex", "flex", 0.5},
+			{"flex", "default", "", 1},
+			{"flex", "priority", "priority", 2},
+		} {
+			t.Run(protocol.name+"/"+terminal+"/"+tc.requested+"/"+tc.reported, func(t *testing.T) {
+				outcome, _ := forwardServiceTierTest(t, protocol, tc.requested, tc.reported, terminal, "")
+				assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
+			})
 		}
 	}
 }
@@ -300,7 +296,7 @@ func forwardServiceTierTest(t *testing.T, protocol serviceTierTestProtocol, requ
 			return
 		}
 		received <- body
-		if protocol.stream || protocol.anthropic {
+		if protocol.stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 		} else {
 			w.Header().Set("Content-Type", "application/json")
@@ -309,17 +305,13 @@ func forwardServiceTierTest(t *testing.T, protocol serviceTierTestProtocol, requ
 	}))
 	defer server.Close()
 	payload := map[string]any{"model": "gpt-5.6-sol", "stream": protocol.stream}
-	if protocol.chat || protocol.anthropic {
+	if protocol.chat {
 		payload["messages"] = []any{map[string]any{"role": "user", "content": "hello"}}
 	} else {
 		payload["input"] = "hello"
 		if protocol.compact {
 			payload["input"] = []any{map[string]any{"role": "user", "content": "hello"}, map[string]any{"type": "compaction_trigger"}}
 		}
-	}
-	if protocol.anthropic {
-		payload["model"] = "claude-sonnet-4-6"
-		payload["max_tokens"] = 128
 	}
 	if requested != "" {
 		payload["service_tier"] = requested
@@ -399,7 +391,7 @@ func serviceTierTestResponse(t *testing.T, protocol serviceTierTestProtocol, rep
 		response["choices"] = []any{}
 		return "data: " + encode(first) + "\n\ndata: " + encode(response) + "\n\ndata: [DONE]\n\n"
 	}
-	if !protocol.stream && !protocol.anthropic {
+	if !protocol.stream {
 		return encode(response)
 	}
 	switch terminal {

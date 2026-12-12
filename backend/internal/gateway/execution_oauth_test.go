@@ -60,6 +60,9 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 		if timing := result.Timing; timing.WSDialMs <= 0 || timing.FirstEventMs < timing.WSDialMs || timing.FirstTokenMs < timing.FirstEventMs {
 			t.Fatalf("stream=%v timing=%+v", stream, timing)
 		}
+		if !stream && !strings.Contains(sink.String(), `"text":"hi"`) {
+			t.Fatal("lost native text delta:", sink.String())
+		}
 		if stream != strings.HasPrefix(sink.String(), "data: ") {
 			t.Fatal(sink.String())
 		}

@@ -336,7 +336,7 @@ func nativeHasMedia(value any) bool {
 		if kind, _ := v["type"].(string); kind == "image_url" || kind == "input_image" || kind == "input_audio" || kind == "input_file" || kind == "video" || kind == "input_video" {
 			return true
 		}
-		for _, key := range []string{"content", "input"} {
+		for _, key := range []string{"content", "input", "output"} {
 			if nativeHasMedia(v[key]) {
 				return true
 			}

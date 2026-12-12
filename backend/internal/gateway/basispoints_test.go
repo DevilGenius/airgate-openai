@@ -179,34 +179,6 @@ func TestBasispointsStreamInterruptedDoesNotReplay(t *testing.T) {
 	}
 }
 
-func TestBasispointsAnthropic(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		req := bpsRequest()
-		body := bytes.Clone(req.Body)
-		req.Stream = stream
-		req.Body = []byte(`{"model":"claude-sonnet","messages":[{"role":"user","content":"hi"}],"max_tokens":1024}`)
-		writer := httptest.NewRecorder()
-		g := bpsGateway(t, req, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, bpsCompleted)
-		})
-		outcome, used := g.tryBasispointsAnthropic(context.Background(), req, body, "claude-sonnet", req.Model, time.Now(), writer)
-		if !used || outcome.Kind != sdk.OutcomeSuccess {
-			t.Fatalf("outcome=%+v used=%v", outcome, used)
-		}
-		output := string(outcome.Upstream.Body)
-		if stream {
-			output = writer.Body.String()
-		}
-		if !strings.Contains(output, "hello") || strings.Contains(output, "run_officejs") {
-			t.Fatalf("invalid Anthropic output %s", output)
-		}
-		if stream && (!strings.Contains(output, "event: message_start") || !strings.Contains(output, "event: message_stop")) {
-			t.Fatalf("incomplete Anthropic lifecycle: %s", output)
-		}
-	}
-}
-
 func TestBasispointsIdentityIsolation(t *testing.T) {
 	req := bpsRequest()
 	baseline := basispointsIdentity(req, req.Body)

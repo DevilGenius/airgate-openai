@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -62,25 +61,6 @@ func TestOAuthAndBasispointsDoNotInferCacheCreation(t *testing.T) {
 						}
 					}
 					assertNoInferredCreation(t, usage, cached)
-				})
-			}
-			for _, stream := range []bool{false, true} {
-				t.Run(fmt.Sprintf("native_anthropic/stream=%t", stream), func(t *testing.T) {
-					resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}
-					defer func() { _ = resp.Body.Close() }()
-					var outcome sdk.ForwardOutcome
-					var err error
-					w := httptest.NewRecorder()
-					original := []byte("{}")
-					if stream {
-						outcome, err = translateResponsesSSEToAnthropicSSE(context.Background(), resp, w, "claude-sonnet", "gpt-5.6-sol", original, "", "", time.Now(), 0, openAISessionResolution{})
-					} else {
-						outcome, err = (&OpenAIGateway{}).handleAnthropicNonStreamFromResponses(resp, nil, "claude-sonnet", "gpt-5.6-sol", original, "", "", time.Now(), openAISessionResolution{}, 0)
-					}
-					if err != nil || outcome.Kind != sdk.OutcomeSuccess {
-						t.Fatalf("Anthropic outcome=%+v err=%v", outcome, err)
-					}
-					assertNoInferredCreation(t, outcome.Usage, cached)
 				})
 			}
 		})

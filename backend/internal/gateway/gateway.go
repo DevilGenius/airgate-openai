@@ -78,7 +78,6 @@ func (g *OpenAIGateway) Init(ctx sdk.PluginContext) error {
 			return fmt.Errorf("core runtime state is unavailable: %w", err)
 		}
 		sessionStateStore.shared = shared
-		anthropicDigestStore.shared = shared
 	}
 	if dsn := sdk.GetPluginDSN(ctx); dsn != "" {
 		store, err := newCodexUsagePersistenceStore(dsn, PluginID, g.logger)
@@ -584,7 +583,6 @@ func (g *OpenAIGateway) probeAPIKeyUsage(ctx context.Context, accountID int64, c
 }
 
 // probeOAuthUsage 通过 SSE HTTP POST 到 ChatGPT Codex 端点探测 OAuth 账号用量
-// 复用 buildAnthropicUpstreamRequest 相同的请求构建模式（SSE 而非 WebSocket）
 func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, credentials map[string]string) *CodexUsageSnapshot {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -595,7 +593,7 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, cr
 	probeBody = applyCodexFingerprintBody(probeBody, probeFingerprintIDs)
 	client := g.buildHTTPClient(account)
 	for recovered := false; ; {
-		// 构建 HTTP POST 请求到 SSE 端点（与 buildAnthropicUpstreamRequest OAuth 模式一致）。
+		// 构建 HTTP POST 请求到 SSE 端点。
 		req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, ChatGPTSSEURL, bytes.NewReader(probeBody))
 		if err != nil {
 			g.logger.Warn("probe_oauth_build_request_failed",

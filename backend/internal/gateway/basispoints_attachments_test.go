@@ -31,7 +31,7 @@ func bpsImageFixture(t *testing.T) ([]byte, string) {
 
 func TestBasispointsImageUploadAcrossProtocols(t *testing.T) {
 	imageBytes, encoded := bpsImageFixture(t)
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", protocol, stream), func(t *testing.T) {
 				req := bpsRequest()
@@ -42,10 +42,6 @@ func TestBasispointsImageUploadAcrossProtocols(t *testing.T) {
 					inputKey = "messages"
 					req.Headers.Set("X-Airgate-Request-Path", "/v1/chat/completions")
 					imagePart = map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + encoded}}
-				}
-				if protocol == "anthropic" {
-					inputKey = "messages"
-					imagePart = map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": encoded}}
 				}
 				req.Body, _ = json.Marshal(map[string]any{"model": req.Model, inputKey: []any{map[string]any{"role": "user", "content": []any{imagePart, imagePart}}}})
 				uploads, calls := 0, 0
@@ -92,15 +88,10 @@ func TestBasispointsImageUploadAcrossProtocols(t *testing.T) {
 				})
 				var outcome sdk.ForwardOutcome
 				var used bool
-				if protocol == "anthropic" {
-					body := convertAnthropicRequestToResponses(req.Body, req.Model, "low")
-					outcome, used = g.tryBasispointsAnthropic(context.Background(), req, body, "claude-sonnet", req.Model, time.Now(), req.Writer)
-				} else {
-					var err error
-					outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
-					if err != nil {
-						t.Fatal(err)
-					}
+				var err error
+				outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
+				if err != nil {
+					t.Fatal(err)
 				}
 				if !used || outcome.Kind != sdk.OutcomeSuccess || uploads != 1 || calls != 1 {
 					t.Fatalf("used=%v outcome=%+v uploads=%d calls=%d", used, outcome, uploads, calls)

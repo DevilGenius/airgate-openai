@@ -144,7 +144,9 @@ func TestExtractUsageFromResponseMapCacheWriteTokens(t *testing.T) {
 
 func TestExtractResponsesUsageCacheWriteTokens(t *testing.T) {
 	usage := gjson.Parse(`{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":20,"cache_write_tokens":30}}`)
-	input, output, cached, created, reasoning := extractResponsesUsage(usage)
+	var got sdk.Usage
+	parseSSEUsage([]byte(`{"type":"response.completed","response":{"usage":`+usage.Raw+`}}`), &got, nil, nil)
+	input, output, cached, created, reasoning := got.InputTokens, got.OutputTokens, got.CachedInputTokens, got.CacheCreationTokens, got.ReasoningOutputTokens
 	if input != 50 || cached != 20 || created != 30 || output != 10 || reasoning != 0 {
 		t.Fatalf("usage = input %d, cached %d, write %d, output %d, reasoning %d", input, cached, created, output, reasoning)
 	}

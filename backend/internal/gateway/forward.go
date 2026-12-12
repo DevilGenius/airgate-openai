@@ -40,15 +40,6 @@ func redactURL(rawURL string) string {
 
 // forwardHTTP 根据账号凭证类型分发到不同转发模式
 func (g *OpenAIGateway) forwardHTTP(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
-	if isAnthropicCountTokensRequest(req) {
-		return g.forwardAnthropicCountTokens(ctx, req)
-	}
-
-	// 检测 Anthropic Messages API 请求，走协议翻译
-	if isAnthropicRequest(req) {
-		return g.forwardAnthropicMessage(ctx, req)
-	}
-
 	// GET /v1/models：用插件内置模型清单本地返回。
 	if isModelsListingRequest(req) {
 		return buildLocalModelsResponse(), nil
@@ -61,6 +52,12 @@ func (g *OpenAIGateway) forwardHTTP(ctx context.Context, req *sdk.ForwardRequest
 	// 统一预处理请求体。multipart 请求（images/edits 上传图片）body 是二进制，
 	// 不能按 JSON 处理否则会被 sjson 覆盖丢失数据。
 	reqMethod, reqPath := resolveAPIKeyRoute(req)
+	// Do not proxy arbitrary paths supplied by a direct Forward caller.
+	if !isOpenAIRoute(normalizeGatewayRequestPath(reqPath)) {
+		return sdk.ForwardOutcome{Kind: sdk.OutcomeClientError, Upstream: sdk.UpstreamResponse{
+			StatusCode: http.StatusNotFound, Body: openAIErrorJSON("invalid_request_error", "route_not_found", "unsupported OpenAI route"),
+		}}, nil
+	}
 	if denied, ok := enforceOperationPolicies(req, reqPath); ok {
 		return denied, nil
 	}

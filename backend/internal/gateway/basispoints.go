@@ -293,33 +293,3 @@ func basispointsResponsesBody(req *sdk.ForwardRequest) ([]byte, error) {
 	}
 	return body, nil
 }
-
-func (g *OpenAIGateway) tryBasispointsAnthropic(ctx context.Context, req *sdk.ForwardRequest, body []byte, originalModel, mappedModel string, start time.Time, w http.ResponseWriter) (sdk.ForwardOutcome, bool) {
-	resp, used, err := g.openBasispoints(ctx, req, body)
-	if !used {
-		return sdk.ForwardOutcome{}, false
-	}
-	if err != nil {
-		outcome := anthropicResponseFailureOutcome(err, false, time.Since(start))
-		return outcome, true
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		outcome := basispointsHTTPFailure(resp, start)
-		outcome.Upstream.Body = anthropicErrorJSON(anthropicErrorType(resp.StatusCode), extractOpenAIErrorMessage(outcome.Upstream.Body))
-		return outcome, true
-	}
-	// BPS response IDs must not enter the native continuation/session cache.
-	var outcome sdk.ForwardOutcome
-	requestedTier := resolveOpenAIRequestServiceTier(req.Body, req.Headers)
-	if req.Stream && w != nil {
-		outcome, _ = translateResponsesSSEToAnthropicSSE(ctx, resp, w, originalModel, mappedModel, req.Body, requestedTier, "", start, g.streamIdleTimeout(), openAISessionResolution{})
-	} else {
-		outcome, _ = g.handleAnthropicNonStreamFromResponses(resp, nil, originalModel, mappedModel, req.Body, requestedTier, "", start, openAISessionResolution{}, 0)
-	}
-	setUsageReasoningEffort(outcome.Usage, gjson.GetBytes(body, "reasoning.effort").String())
-	if outcome.Usage != nil {
-		setUsageMetadata(outcome.Usage, "oauth_transport", "basispoints")
-	}
-	return outcome, true
-}

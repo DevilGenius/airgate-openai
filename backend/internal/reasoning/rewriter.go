@@ -42,9 +42,9 @@ func Normalize(requested string) string {
 }
 
 // Requested selects the first nonblank string without changing its spelling.
-// Responses effort takes precedence over Chat and Anthropic compatibility fields.
+// Responses effort takes precedence over Chat.
 func Requested(body []byte) string {
-	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+	for _, path := range []string{"reasoning.effort", "reasoning_effort"} {
 		node := gjson.GetBytes(body, path)
 		if node.Type == gjson.String && strings.TrimSpace(node.String()) != "" {
 			return node.String()

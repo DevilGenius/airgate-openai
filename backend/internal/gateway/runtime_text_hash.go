@@ -68,7 +68,7 @@ func (h *enabledTextHash) Begin(
 	request.value = textSafetyRequestHash(req, hash)
 	request.ready = true
 	if h.textSafety.contains(request.value, time.Now()) {
-		outcome := textSafetyCacheHitOutcome(isAnthropicTextRequest(req, path))
+		outcome := textSafetyCacheHitOutcome()
 		begin.outcome = &outcome
 		begin.event = textHashBeginSafetyCacheHit
 		return begin
@@ -77,13 +77,13 @@ func (h *enabledTextHash) Begin(
 		request.promptValue = promptHash
 		request.promptReady = true
 		if h.cyberSafety.contains(promptHash, time.Now()) {
-			outcome := textSafetyCacheHitOutcome(isAnthropicTextRequest(req, path))
+			outcome := textSafetyCacheHitOutcome()
 			begin.outcome = &outcome
 			begin.event = textHashBeginCyberSafetyCacheHit
 			return begin
 		}
 		if h.promptSafety.contains(promptHash, time.Now()) {
-			outcome := textSafetyCacheHitOutcome(isAnthropicTextRequest(req, path))
+			outcome := textSafetyCacheHitOutcome()
 			begin.outcome = &outcome
 			begin.event = textHashBeginPromptSafetyCacheHit
 			return begin
@@ -92,7 +92,7 @@ func (h *enabledTextHash) Begin(
 	request.contextValue = contextWindowRequestHash(req, hash)
 	request.contextWindowCached = h.requestRetry.contains(request.contextValue, time.Now())
 	if request.contextWindowCached {
-		outcome := contextWindowRerouteOutcome(isAnthropicTextRequest(req, path))
+		outcome := contextWindowRerouteOutcome()
 		begin.outcome = &outcome
 		begin.event = textHashBeginContextWindowReroute
 		return begin
@@ -257,8 +257,6 @@ func textPromptHash(req *sdk.ForwardRequest, method, path string) (uint64, bool)
 		fields = []string{"instructions", "input", "tools", "prompt", "previous_response_id", "conversation"}
 	case "/v1/chat/completions", "/chat/completions":
 		fields = []string{"messages", "tools", "functions"}
-	case "/v1/messages", "/messages":
-		fields = []string{"system", "messages", "tools"}
 	default:
 		return 0, false
 	}
@@ -338,31 +336,15 @@ func encryptedContentScopeHash(req *sdk.ForwardRequest) uint64 {
 func isTextGenerationRequestPath(path string) bool {
 	switch normalizeGatewayRequestPath(path) {
 	case "/v1/responses", "/responses",
-		"/v1/chat/completions", "/chat/completions",
-		"/v1/messages", "/messages":
+		"/v1/chat/completions", "/chat/completions":
 		return true
 	default:
 		return false
 	}
 }
 
-func isAnthropicTextRequest(req *sdk.ForwardRequest, path string) bool {
-	if req != nil && isAnthropicRequest(req) {
-		return true
-	}
-	switch normalizeGatewayRequestPath(path) {
-	case "/v1/messages", "/messages":
-		return true
-	default:
-		return false
-	}
-}
-
-func textSafetyCacheHitOutcome(anthropic bool) sdk.ForwardOutcome {
+func textSafetyCacheHitOutcome() sdk.ForwardOutcome {
 	body := openAIErrorJSON("rate_limit_error", textSafetyRateLimitCode, textSafetyRateLimitMessage)
-	if anthropic {
-		body = anthropicErrorJSONWithCode("rate_limit_error", textSafetyRateLimitCode, textSafetyRateLimitMessage)
-	}
 	retryAfterSeconds := int(textSafetyCacheRetryAfter / time.Second)
 	return sdk.ForwardOutcome{
 		Kind: sdk.OutcomeClientError,
@@ -380,11 +362,8 @@ func textSafetyCacheHitOutcome(anthropic bool) sdk.ForwardOutcome {
 	}
 }
 
-func contextWindowRerouteOutcome(anthropic bool) sdk.ForwardOutcome {
+func contextWindowRerouteOutcome() sdk.ForwardOutcome {
 	body := openAIErrorJSON("invalid_request_error", "context_too_large", contextTooLargeMessage)
-	if anthropic {
-		body = anthropicErrorJSONWithCode("invalid_request_error", "context_too_large", contextTooLargeMessage)
-	}
 	return sdk.ForwardOutcome{
 		Kind:                sdk.OutcomeClientError,
 		FailoverScope:       sdk.FailoverScopeModelReroute,

@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tidwall/gjson"
-
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
@@ -85,12 +83,6 @@ func TestForwardContextOverflowCachesPerWireModel(t *testing.T) {
 	}
 }
 
-func TestContextWindowSignalUsesAnthropicErrorShape(t *testing.T) {
-	out := contextWindowRerouteOutcome(true)
-	if !out.RequestsModelFallback() || gjson.GetBytes(out.Upstream.Body, "type").String() != "error" {
-		t.Fatalf("bad condition: %+v", out)
-	}
-}
 func TestRequestRetryCacheDefaults(t *testing.T) {
 	if requestRetryCacheTTL != 24*time.Hour {
 		t.Fatalf("retry cache TTL = %s, want 24h", requestRetryCacheTTL)

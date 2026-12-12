@@ -46,17 +46,6 @@ func responseFailureOutcome(err error, failedEvent []byte, outputStarted bool, e
 	return outcome
 }
 
-func anthropicResponseFailureOutcome(err error, outputStarted bool, elapsed time.Duration) sdk.ForwardOutcome {
-	outcome := responseFailureOutcome(err, nil, outputStarted, elapsed)
-	var failure *responsesFailureError
-	if errors.As(err, &failure) {
-		outcome.Upstream.Body = anthropicErrorJSONWithCode(failure.AnthropicErrorType, failure.Code, failure.Message)
-	} else {
-		outcome.Upstream.Body = anthropicErrorJSON("api_error", err.Error())
-	}
-	return outcome
-}
-
 type responsesFailureKind string
 
 const (
@@ -75,15 +64,15 @@ const (
 )
 
 type responsesFailureError struct {
-	Kind               responsesFailureKind
-	StatusCode         int
-	AnthropicErrorType string
-	Code               string
-	Message            string
-	UpstreamMessage    string
-	upstreamErrorBody  []byte
-	RetryAfter         time.Duration
-	FailoverScope      sdk.FailoverScope
+	Kind       responsesFailureKind
+	StatusCode int
+
+	Code              string
+	Message           string
+	UpstreamMessage   string
+	upstreamErrorBody []byte
+	RetryAfter        time.Duration
+	FailoverScope     sdk.FailoverScope
 }
 
 // outcomeKind 把内部 responsesFailureKind 映射到 SDK 的 OutcomeKind。
@@ -310,113 +299,113 @@ func classifyResponsesError(errType, errCode, msg string) *responsesFailureError
 	switch {
 	case errCode == "invalid_encrypted_content":
 		return &responsesFailureError{
-			Kind:               responsesFailureKindEncryptedContent,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               "invalid_encrypted_content",
-			Message:            msg,
+			Kind:       responsesFailureKindEncryptedContent,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    "invalid_encrypted_content",
+			Message: msg,
 		}
 	case isEncryptedContentVerificationError(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindEncryptedContent,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Message:            msg,
+			Kind:       responsesFailureKindEncryptedContent,
+			StatusCode: http.StatusBadRequest,
+
+			Message: msg,
 		}
 	case containsAny(errType, errCode, msg, "previous_response_not_found", "previous response", "response not found"):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindContinuationAnchor,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               "previous_response_not_found",
-			Message:            msg,
+			Kind:       responsesFailureKindContinuationAnchor,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    "previous_response_not_found",
+			Message: msg,
 		}
 	case isFunctionCallOutputWithoutCallError(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindContinuationAnchor,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               "function_call_output_without_call",
-			Message:            msg,
+			Kind:       responsesFailureKindContinuationAnchor,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    "function_call_output_without_call",
+			Message: msg,
 		}
 	case isContextTooLargeError(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         contextTooLargeStatus(errType, errCode, msg),
-			AnthropicErrorType: "invalid_request_error",
-			Code:               "context_too_large",
-			Message:            contextTooLargeMessage,
+			Kind:       responsesFailureKindClient,
+			StatusCode: contextTooLargeStatus(errType, errCode, msg),
+
+			Code:    "context_too_large",
+			Message: contextTooLargeMessage,
 		}
 	case isInvalidImageInputText(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               invalidImageInputCode,
-			Message:            invalidImageInputMessage,
-			UpstreamMessage:    msg,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Code:            invalidImageInputCode,
+			Message:         invalidImageInputMessage,
+			UpstreamMessage: msg,
 		}
 	case isModelUnsupportedText(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_model_error",
-			Message:            msg,
-			FailoverScope:      sdk.FailoverScopeDispatchCandidate,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Message:       msg,
+			FailoverScope: sdk.FailoverScopeDispatchCandidate,
 		}
 	case errCode == cybersecurityRiskErrorCode:
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               cybersecurityRiskErrorCode,
-			Message:            cybersecurityRiskMessage,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    cybersecurityRiskErrorCode,
+			Message: cybersecurityRiskMessage,
 		}
 	case errCode == promptUsagePolicyErrorCode:
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               promptUsagePolicyErrorCode,
-			Message:            msg,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    promptUsagePolicyErrorCode,
+			Message: msg,
 		}
 	case isExplicitSafetyRejectedCode(errCode):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Code:               safetyRejectionCode,
-			Message:            msg,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Code:    safetyRejectionCode,
+			Message: msg,
 		}
 	case containsAny(errType, errCode, msg, "invalid_prompt", "invalid_request", "input_too_long", "is not supported", "unsupported", "model_not_found", "model not found", "invalid model", "invalid_model", "does not exist"):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindClient,
-			StatusCode:         http.StatusBadRequest,
-			AnthropicErrorType: "invalid_request_error",
-			Message:            msg,
+			Kind:       responsesFailureKindClient,
+			StatusCode: http.StatusBadRequest,
+
+			Message: msg,
 		}
 	case isOverloadedText(errType, errCode, msg):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindFamilyTransient,
-			StatusCode:         http.StatusBadGateway,
-			AnthropicErrorType: "overloaded_error",
-			Code:               "overloaded",
-			Message:            msg,
+			Kind:       responsesFailureKindFamilyTransient,
+			StatusCode: http.StatusBadGateway,
+
+			Code:    "overloaded",
+			Message: msg,
 		}
 	case isTemporaryRateLimitText(errType, errCode, msg) || containsAny(errType, errCode, msg, "usage_limit_reached", "rate_limit_exceeded"):
 		return &responsesFailureError{
-			Kind:               responsesFailureKindRateLimited,
-			StatusCode:         http.StatusTooManyRequests,
-			AnthropicErrorType: "rate_limit_error",
-			Message:            msg,
-			RetryAfter:         parseRetryDelay(msg),
+			Kind:       responsesFailureKindRateLimited,
+			StatusCode: http.StatusTooManyRequests,
+
+			Message:    msg,
+			RetryAfter: parseRetryDelay(msg),
 		}
 	default:
 		return &responsesFailureError{
-			Kind:               responsesFailureKindServer,
-			StatusCode:         http.StatusBadGateway,
-			AnthropicErrorType: mapResponsesErrorType(errType, errCode),
-			Message:            msg,
+			Kind:       responsesFailureKindServer,
+			StatusCode: http.StatusBadGateway,
+
+			Message: msg,
 		}
 	}
 }

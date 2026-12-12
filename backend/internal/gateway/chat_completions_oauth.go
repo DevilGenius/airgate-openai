@@ -22,7 +22,7 @@ import (
 
 // isChatCompletionsRequest 判断客户端请求的是不是 /v1/chat/completions。
 // 优先看 X-Forwarded-Path（由 core 透传的原始路径），回退到请求体特征：
-// 有 messages 且不是 Anthropic 风格（无 max_tokens 关键字段）。
+// 优先使用已声明的请求路径。
 func isChatCompletionsRequest(req *sdk.ForwardRequest) bool {
 	if req == nil {
 		return false
@@ -31,7 +31,7 @@ func isChatCompletionsRequest(req *sdk.ForwardRequest) bool {
 	if path != "" {
 		return strings.Contains(path, "/chat/completions")
 	}
-	// 兜底：body 里有 messages 但没有 input，且不是 Anthropic 请求
+	// 兜底：body 里有 messages 但没有 input
 	if len(req.Body) == 0 {
 		return false
 	}
@@ -40,7 +40,6 @@ func isChatCompletionsRequest(req *sdk.ForwardRequest) bool {
 	if !hasMessages || hasInput {
 		return false
 	}
-	// Anthropic 请求会被 forwardHTTP 上层更早分支拦掉，这里走到说明是 OpenAI 风格。
 	return true
 }
 

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -38,7 +37,7 @@ func TestBasispointsCacheCreationIsExclusiveAcrossProtocols(t *testing.T) {
 			wantWrite = 0
 		}
 		wantInput := 800 - wantWrite
-		for _, protocol := range []string{"responses", "chat", "anthropic"} {
+		for _, protocol := range []string{"responses", "chat"} {
 			for _, stream := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/stream=%t", name, protocol, stream), func(t *testing.T) {
 					completed := strings.TrimSpace(strings.TrimPrefix(bpsCompleted, "data: "))
@@ -53,7 +52,6 @@ func TestBasispointsCacheCreationIsExclusiveAcrossProtocols(t *testing.T) {
 					req.Stream = stream
 					w := httptest.NewRecorder()
 					req.Writer = w
-					responsesBody := req.Body
 					if protocol != "responses" {
 						if protocol == "chat" {
 							req.Headers.Set("X-Airgate-Request-Path", "/v1/chat/completions")
@@ -66,11 +64,7 @@ func TestBasispointsCacheCreationIsExclusiveAcrossProtocols(t *testing.T) {
 					})
 					var outcome sdk.ForwardOutcome
 					var used bool
-					if protocol == "anthropic" {
-						outcome, used = g.tryBasispointsAnthropic(context.Background(), req, responsesBody, "claude-sonnet", req.Model, time.Now(), w)
-					} else {
-						outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
-					}
+					outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
 					if !used || err != nil || outcome.Kind != sdk.OutcomeSuccess {
 						t.Fatalf("outcome=%+v used=%v err=%v", outcome, used, err)
 					}
@@ -117,9 +111,6 @@ func TestBasispointsCacheCreationIsExclusiveAcrossProtocols(t *testing.T) {
 							if protocol == "chat" && event.Get("usage").IsObject() {
 								usage = event.Get("usage")
 							}
-							if protocol == "anthropic" && event.Get("type").String() == "message_delta" {
-								usage = event.Get("usage")
-							}
 						}
 					}
 					switch protocol {
@@ -130,10 +121,6 @@ func TestBasispointsCacheCreationIsExclusiveAcrossProtocols(t *testing.T) {
 					case "chat":
 						if usage.Get("prompt_tokens").Int() != 1000 || usage.Get("prompt_tokens_details.cache_write_tokens").Int() != int64(wantWrite) || usage.Get("total_tokens").Int() != 1050 {
 							t.Fatalf("Chat totals overlap: %s", usage.Raw)
-						}
-					case "anthropic":
-						if usage.Get("input_tokens").Int() != int64(wantInput) || usage.Get("cache_read_input_tokens").Int() != 200 || usage.Get("cache_creation_input_tokens").Int() != int64(wantWrite) {
-							t.Fatalf("Anthropic buckets overlap: %s", usage.Raw)
 						}
 					}
 				})

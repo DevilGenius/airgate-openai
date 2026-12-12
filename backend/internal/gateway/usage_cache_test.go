@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/tidwall/gjson"
+	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/tidwall/sjson"
 )
 
@@ -72,8 +72,10 @@ func assertCacheUsageParsers(t *testing.T, raw []byte, wantInput, wantRead, want
 	}
 	result := WSResult{CachedInputTokens: 777, CacheCreationTokens: 888}
 	extractUsageFromResponseMap(&result, map[string]any{"usage": usage})
-	input, _, read, write, _ := extractResponsesUsage(gjson.ParseBytes(raw))
-	if result.InputTokens != wantInput || result.CachedInputTokens != wantRead || result.CacheCreationTokens != wantWrite || int(input) != wantInput || int(read) != wantRead || int(write) != wantWrite {
+	var got sdk.Usage
+	parseSSEUsage([]byte(`{"type":"response.completed","response":{"usage":`+string(raw)+`}}`), &got, nil, nil)
+	input, read, write := got.InputTokens, got.CachedInputTokens, got.CacheCreationTokens
+	if result.InputTokens != wantInput || result.CachedInputTokens != wantRead || result.CacheCreationTokens != wantWrite || input != wantInput || read != wantRead || write != wantWrite {
 		t.Fatalf("map=(%d,%d,%d), json=(%d,%d,%d), want=(%d,%d,%d)", result.InputTokens, result.CachedInputTokens, result.CacheCreationTokens, input, read, write, wantInput, wantRead, wantWrite)
 	}
 	if result.InputTokens+result.CachedInputTokens+result.CacheCreationTokens != 1000 {

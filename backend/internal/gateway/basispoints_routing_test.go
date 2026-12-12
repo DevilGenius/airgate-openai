@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -18,7 +17,7 @@ import (
 )
 
 func TestBasispointsSelectedTransportConvertsAllProtocols(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat", "anthropic"} {
+	for _, protocol := range []string{"responses", "chat"} {
 		for _, stream := range []bool{false, true} {
 			for _, tier := range []any{"default", "fast", "priority", "flex", "auto", nil, ""} {
 				t.Run(fmt.Sprintf("%s/stream=%t/tier=%v", protocol, stream, tier), func(t *testing.T) {
@@ -62,15 +61,7 @@ func TestBasispointsSelectedTransportConvertsAllProtocols(t *testing.T) {
 					})
 					var outcome sdk.ForwardOutcome
 					var used bool
-					if protocol == "anthropic" {
-						body, convertErr := basispointsResponsesBody(req)
-						if convertErr != nil {
-							t.Fatal(convertErr)
-						}
-						outcome, used = g.tryBasispointsAnthropic(context.Background(), req, body, "claude-sonnet", req.Model, time.Now(), req.Writer)
-					} else {
-						outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
-					}
+					outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
 					if err != nil || !used || outcome.Kind != sdk.OutcomeSuccess || calls != 1 || !bytes.Equal(original, req.Body) {
 						t.Fatalf("BAS not preserved: kind=%s used=%v calls=%d err=%v", outcome.Kind, used, calls, err)
 					}
@@ -82,27 +73,21 @@ func TestBasispointsSelectedTransportConvertsAllProtocols(t *testing.T) {
 
 func TestBasispointsInvalidRequestDoesNotFallBack(t *testing.T) {
 	for _, body := range []string{`{"model":"gpt-5.6-sol","input":"hello","previous_response_id":"resp_native"}`, `{"model":"gpt-5.6-sol","input":"hello","tool_choice":"required"}`} {
-		for _, anthropic := range []bool{false, true} {
-			req := bpsRequest()
-			req.Body = []byte(body)
-			g := bpsGateway(t, req, func(w http.ResponseWriter, r *http.Request) {
-				t.Error("invalid request reached upstream")
-				w.WriteHeader(500)
-			})
-			var outcome sdk.ForwardOutcome
-			var used bool
-			if anthropic {
-				outcome, used = g.tryBasispointsAnthropic(context.Background(), req, req.Body, "claude-sonnet", req.Model, time.Now(), nil)
-			} else {
-				var err error
-				outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !used || outcome.Kind != sdk.OutcomeClientError || outcome.Upstream.StatusCode != 400 {
-				t.Fatalf("expected explicit BAS validation error: used=%v outcome=%+v", used, outcome)
-			}
+		req := bpsRequest()
+		req.Body = []byte(body)
+		g := bpsGateway(t, req, func(w http.ResponseWriter, r *http.Request) {
+			t.Error("invalid request reached upstream")
+			w.WriteHeader(500)
+		})
+		var outcome sdk.ForwardOutcome
+		var used bool
+		var err error
+		outcome, used, err = g.tryBasispointsOAuth(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !used || outcome.Kind != sdk.OutcomeClientError || outcome.Upstream.StatusCode != 400 {
+			t.Fatalf("expected explicit BAS validation error: used=%v outcome=%+v", used, outcome)
 		}
 	}
 }

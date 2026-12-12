@@ -73,7 +73,6 @@ func TestBPSSharedKeepalivePreservesProtocolAndCommitPolicy(t *testing.T) {
 		want    string
 	}{
 		{"responses", &sseEventWriter{}, "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n"},
-		{"anthropic", anthropicBasispointsKeepalive{}, "event: ping\ndata: {\"type\":\"ping\"}\n\n"},
 		{"chat", chat, "data: " + string(chat.makeDeltaChunk(map[string]any{})) + "\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

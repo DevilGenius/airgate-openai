@@ -98,15 +98,6 @@ func TestMalformedSSECompletionIsNotSuccess(t *testing.T) {
 	}
 }
 
-func TestAnthropicCompletionStopsWithoutWaitingForEOF(t *testing.T) {
-	body := &completionBody{Reader: strings.NewReader(`data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n" + `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","model":"gpt-6-astra","usage":{"input_tokens":10,"output_tokens":7}}}` + "\n")}
-	w := &completionRecorder{ResponseRecorder: httptest.NewRecorder()}
-	outcome, err := translateResponsesSSEToAnthropicSSE(t.Context(), &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}, w, "claude", "gpt-6-astra", nil, "", "", time.Now(), 0, openAISessionResolution{})
-	if err != nil || outcome.Kind != sdk.OutcomeSuccess || outcome.Usage == nil || outcome.Usage.OutputTokens != 7 || !w.markedBeforeTerminal || body.readsAfterData != 0 || !body.closed {
-		t.Fatalf("Anthropic completion failed: kind=%v err=%v", outcome.Kind, err)
-	}
-}
-
 type failedCompletionWriter struct{ *httptest.ResponseRecorder }
 
 func (w failedCompletionWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

@@ -376,7 +376,7 @@ func receiveWSResponse(ctx context.Context, conn upstreamWebSocket, handler WSEv
 				budget.limit.trip()
 				result.Err = errResponseTooLarge
 			} else if websocket.IsCloseError(err, websocket.CloseMessageTooBig) {
-				result.Err = &responsesFailureError{Kind: responsesFailureKindClient, StatusCode: http.StatusRequestEntityTooLarge, AnthropicErrorType: "invalid_request_error", Code: "context_too_large", Message: contextTooLargeMessage}
+				result.Err = &responsesFailureError{Kind: responsesFailureKindClient, StatusCode: http.StatusRequestEntityTooLarge, Code: "context_too_large", Message: contextTooLargeMessage}
 			} else {
 				result.Err = fmt.Errorf("读取 WebSocket 消息失败: %w", err)
 			}

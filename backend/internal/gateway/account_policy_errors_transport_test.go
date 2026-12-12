@@ -143,30 +143,6 @@ func TestOperationPolicyHelpers(t *testing.T) {
 }
 
 func TestErrorJSONAndClassificationHelpers(t *testing.T) {
-	for status, want := range map[int]string{
-		400: "invalid_request_error",
-		401: "authentication_error",
-		403: "permission_error",
-		404: "not_found_error",
-		422: "invalid_model_error",
-		429: "rate_limit_error",
-		529: "overloaded_error",
-		500: "api_error",
-	} {
-		if got := anthropicErrorType(status); got != want {
-			t.Fatalf("anthropicErrorType(%d) = %q, want %q", status, got, want)
-		}
-	}
-	body := anthropicErrorJSON("invalid_request_error", "bad request")
-	if gjson.GetBytes(body, "error.type").String() != "invalid_request_error" ||
-		gjson.GetBytes(body, "error.message").String() != "bad request" {
-		t.Fatalf("anthropic error body = %s", body)
-	}
-	body = anthropicErrorJSONWithCode("permission_error", "safety_rejected", "blocked")
-	if gjson.GetBytes(body, "error.code").String() != "safety_rejected" {
-		t.Fatalf("anthropic error code body = %s", body)
-	}
-
 	if got := openAIErrorTypeForStatus(http.StatusTooManyRequests); got != "rate_limit_error" {
 		t.Fatalf("429 error type = %q", got)
 	}
@@ -177,12 +153,6 @@ func TestErrorJSONAndClassificationHelpers(t *testing.T) {
 		t.Fatalf("4xx error type = %q", got)
 	}
 
-	if got := classifyAnthropicBody(http.StatusBadRequest, []byte(`{"error":{"message":"usage limit reached"}}`)); got != sdk.OutcomeAccountRateLimited {
-		t.Fatalf("classifyAnthropicBody = %v", got)
-	}
-	if got := classifyAnthropicBody(http.StatusForbidden, []byte(`plain disabled account`)); got != sdk.OutcomeAccountDead {
-		t.Fatalf("classifyAnthropicBody plain = %v", got)
-	}
 	if !isTemporaryRateLimitText("try again in 1s") || isTemporaryRateLimitText("") {
 		t.Fatal("rate limit text helper unexpected")
 	}

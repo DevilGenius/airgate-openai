@@ -201,6 +201,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed, Timing: timing}
 	started := false
 	var meter apiMeter
+	var document oauthDocument
 	for {
 		data, frame, err := read()
 		if err != nil {
@@ -233,7 +234,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 			return result, fmt.Errorf("OAuth generation did not complete: event=%s type=%s code=%s param=%s", event.Type, event.Error.Type, event.Error.Code, event.Error.Param)
 		}
 		started = true
-		terminal := event.Type == "response.completed" || limitReached
+		terminal := event.Type == "response.completed" || event.Type == "response.done" || limitReached
 		if terminal || len(event.Response) > 0 || bytes.Contains(data, []byte(`"service_tier"`)) {
 			usage, err := meter.observe(data, "responses")
 			if err != nil {
@@ -248,9 +249,15 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 				return result, err
 			}
 		} else if terminal {
-			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: event.Response}}); err != nil {
+			body, err := document.finish(data)
+			if err != nil {
 				return result, err
 			}
+			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: body}}); err != nil {
+				return result, err
+			}
+		} else if err := document.observe(event.Type, data); err != nil {
+			return result, err
 		}
 		if terminal {
 			return result, nil
