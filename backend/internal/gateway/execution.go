@@ -35,8 +35,8 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 	return execution.Description{ContractVersion: 1,
 		Templates: []execution.Template{{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat"), endpoint("responses")}}, {ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses")}}},
 		MeterSchemes: []metering.Scheme{{ID: nativeTokenScheme, Version: 1, Dimensions: metering.TokenDimensions(),
-			Attributes:   map[string]metering.Attribute{"service_tier": {Values: []string{"default", "priority", "flex", "scale"}}},
-			Observations: []string{"reasoning_tokens"},
+			Attributes:   map[string]metering.Attribute{"service_tier": {Values: []string{defaultServiceTier, "priority", "flex", "scale"}, Default: new(defaultServiceTier)}},
+			Observations: []string{"reasoning_tokens", "total_tokens"},
 		}},
 	}, nil
 }
@@ -197,6 +197,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 	reader := bufio.NewReaderSize(response.Body, 64<<10)
 	var event bytes.Buffer
+	var meter apiMeter
 	terminal := false
 	for {
 		line, err := reader.ReadSlice('\n')
@@ -223,7 +224,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 					}
 					terminal = true
 				} else {
-					usage, observeErr := nativeAPIUsage(payload, req.Protocol)
+					usage, observeErr := meter.observe(payload, req.Protocol)
 					if observeErr != nil {
 						return result, observeErr
 					}

@@ -3,10 +3,13 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
+
+const defaultServiceTier = "default"
 
 type apiTokenDetails struct {
 	Cached    *int64 `json:"cached_tokens"`
@@ -16,6 +19,7 @@ type apiTokenDetails struct {
 }
 
 type apiTokenUsage struct {
+	Total             *int64          `json:"total_tokens"`
 	Input             *int64          `json:"input_tokens"`
 	Output            *int64          `json:"output_tokens"`
 	Prompt            *int64          `json:"prompt_tokens"`
@@ -26,29 +30,60 @@ type apiTokenUsage struct {
 	CompletionDetails apiTokenDetails `json:"completion_tokens_details"`
 }
 
-func nativeAPIUsage(data []byte, iface protocol.ID) (*metering.Measurement, error) {
-	return nativeAPIUsageDepth(data, iface, 0)
+// One meter per response. Streaming counters are cumulative snapshots: merge
+// present fields, never sum chunks or forget a tier reported on an earlier one.
+type apiMeter struct {
+	tier  string
+	usage apiTokenUsage
 }
 
-func nativeAPIUsageDepth(data []byte, iface protocol.ID, depth int) (*metering.Measurement, error) {
-	if depth > 1 {
-		return nil, errors.New("nested response envelope")
-	}
-	var envelope struct {
-		Usage    *apiTokenUsage  `json:"usage"`
-		Tier     string          `json:"service_tier"`
-		Response json.RawMessage `json:"response"`
-	}
+type usageEnvelope struct {
+	Usage    json.RawMessage `json:"usage"`
+	Tier     string          `json:"service_tier"`
+	Response json.RawMessage `json:"response"`
+}
+
+func nativeAPIUsage(data []byte, iface protocol.ID) (*metering.Measurement, error) {
+	var meter apiMeter
+	return meter.observe(data, iface)
+}
+
+func (meter *apiMeter) observe(data []byte, iface protocol.ID) (*metering.Measurement, error) {
+	var envelope usageEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil, err
 	}
+	previousTier := meter.tier
+	if envelope.Tier != "" {
+		meter.tier = envelope.Tier
+	}
 	if len(envelope.Response) > 0 && string(envelope.Response) != "null" {
-		return nativeAPIUsageDepth(envelope.Response, iface, depth+1)
+		var nested usageEnvelope
+		if err := json.Unmarshal(envelope.Response, &nested); err != nil {
+			return nil, err
+		}
+		if len(nested.Response) > 0 && string(nested.Response) != "null" {
+			return nil, errors.New("nested response envelope")
+		}
+		if nested.Tier != "" {
+			meter.tier = nested.Tier
+		}
+		if len(nested.Usage) > 0 {
+			envelope.Usage = nested.Usage
+		}
 	}
-	if envelope.Usage == nil {
-		return nil, nil
+	u := &meter.usage
+	if len(envelope.Usage) == 0 || string(envelope.Usage) == "null" {
+		if meter.tier == previousTier {
+			return nil, nil
+		}
+	} else {
+		// Never reconstruct a missing side from a previous frame's stale total.
+		u.Total = nil
+		if err := json.Unmarshal(envelope.Usage, u); err != nil {
+			return nil, err
+		}
 	}
-	u := envelope.Usage
 	input, output, inDetails, outDetails := u.Input, u.Output, u.InputDetails, u.OutputDetails
 	if iface == "chat" {
 		input, output, inDetails, outDetails = u.Prompt, u.Completion, u.PromptDetails, u.CompletionDetails
@@ -58,18 +93,49 @@ func nativeAPIUsageDepth(data []byte, iface protocol.ID, depth int) (*metering.M
 			return nil, errors.New("media usage cannot be priced with the token-only scheme")
 		}
 	}
-	// This API template has no separately billable cache-write dimension. It is
-	// explicitly zero, unlike omitted total/cache-read observations (unknown).
-	zero := int64(0)
-	m, err := NormalizeTokenObservation(TokenObservation{Input: input, Output: output, CacheRead: inDetails.Cached, CacheWrite: &zero, Reasoning: outDetails.Reasoning, ServiceTier: envelope.Tier})
+	// A total plus exactly one side determines the other. Never split a
+	// total alone between different input and output rates.
+	if u.Total != nil && *u.Total < 0 {
+		return nil, errors.New("negative total token count")
+	}
+	derived := false
+	if u.Total != nil && (input == nil) != (output == nil) {
+		known := input
+		if known == nil {
+			known = output
+		}
+		if *known < 0 || *known > *u.Total {
+			return nil, errors.New("inconsistent total token count")
+		}
+		rest := *u.Total - *known
+		if input == nil {
+			input = &rest
+		} else {
+			output = &rest
+		}
+		derived = true
+	}
+	// The API does not separately bill cache writes. Do not create a synthetic
+	// zero-only measurement when the provider reported no usable counters.
+	if input == nil && output == nil && inDetails.Cached == nil && outDetails.Reasoning == nil && u.Total == nil {
+		return nil, nil
+	}
+	tier := meter.tier
+	if tier == "" {
+		tier = defaultServiceTier
+	}
+	var write *int64
+	if input != nil || output != nil || inDetails.Cached != nil {
+		write = new(int64)
+	}
+	m, err := NormalizeTokenObservation(TokenObservation{Input: input, Output: output, CacheRead: inDetails.Cached, CacheWrite: write, Reasoning: outDetails.Reasoning, ServiceTier: tier})
 	if err != nil {
 		return nil, err
 	}
-	m.Scheme = nativeTokenScheme
-	switch envelope.Tier {
-	case "default", "priority", "flex", "scale":
-	default:
-		m.Complete = false
+	if u.Total != nil && (derived || (input == nil && output == nil)) {
+		m.Items[0].Attributes["total_tokens"] = strconv.FormatInt(*u.Total, 10)
 	}
+	m.Scheme = nativeTokenScheme
+	m.Complete = m.Complete && !derived
 	return &m, nil
 }

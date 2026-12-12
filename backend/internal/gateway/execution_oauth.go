@@ -195,6 +195,7 @@ func unsupportedOAuthLimit() execution.Result {
 func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, read func() ([]byte, []byte, error)) (execution.Result, error) {
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed}
 	started := false
+	var meter apiMeter
 	for {
 		data, frame, err := read()
 		if err != nil {
@@ -225,10 +226,13 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 		}
 		started = true
 		terminal := event.Type == "response.completed" || limitReached
-		if terminal {
-			result.Usage, err = nativeAPIUsage(data, "responses")
+		if terminal || len(event.Response) > 0 || bytes.Contains(data, []byte(`"service_tier"`)) {
+			usage, err := meter.observe(data, "responses")
 			if err != nil {
 				return result, err
+			}
+			if usage != nil {
+				result.Usage = usage
 			}
 		}
 		if stream {

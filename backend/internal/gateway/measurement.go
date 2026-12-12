@@ -55,12 +55,20 @@ func NormalizeTokenObservation(raw TokenObservation) (metering.Measurement, erro
 	if raw.CacheWrite != nil {
 		m.Items[0].Dimensions["cache_write"] = strconv.FormatInt(*raw.CacheWrite, 10)
 	}
-	if raw.Input != nil && raw.CacheRead != nil && raw.CacheWrite != nil {
-		// Subtraction avoids overflow from adding two untrusted int64 counts.
-		if *raw.CacheRead > *raw.Input || *raw.CacheWrite > *raw.Input-*raw.CacheRead {
-			return m, fmt.Errorf("cache buckets exceed input")
+	if raw.Input != nil {
+		// Until cache details arrive, charge the unclassified remainder as
+		// ordinary input. Keep absent buckets absent for later reconciliation.
+		remaining := *raw.Input
+		for _, bucket := range []*int64{raw.CacheRead, raw.CacheWrite} {
+			if bucket == nil {
+				continue
+			}
+			if *bucket > remaining {
+				return m, fmt.Errorf("cache buckets exceed input")
+			}
+			remaining -= *bucket
 		}
-		m.Items[0].Dimensions["input"] = strconv.FormatInt(*raw.Input-*raw.CacheRead-*raw.CacheWrite, 10)
+		m.Items[0].Dimensions["input"] = strconv.FormatInt(remaining, 10)
 	}
 	m.Complete = len(m.Items[0].Dimensions) == len(metering.TokenDimensions())
 	return m, nil

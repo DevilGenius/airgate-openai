@@ -128,10 +128,63 @@ func TestNativeResponsesLengthStopIsMetered(t *testing.T) {
 	}
 }
 
+func TestNativeCompatibleUsageWithoutTierPreservesMeteredTokens(t *testing.T) {
+	for id, data := range map[protocol.ID]string{
+		"responses": `{"type":"response.completed","response":{"usage":{"input_tokens":2645,"output_tokens":89,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":50}}}}`,
+		"chat":      `{"usage":{"prompt_tokens":2645,"completion_tokens":89,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":50}}}`,
+	} {
+		u, err := nativeAPIUsage([]byte(data), id)
+		if err != nil || u == nil || !u.Complete || len(u.Items) != 1 {
+			t.Fatal(id, u, err)
+		}
+		item := u.Items[0]
+		if item.Attributes["service_tier"] != defaultServiceTier || item.Attributes["reasoning_tokens"] != "50" || item.Dimensions["input"] != "2645" || item.Dimensions["output"] != "89" {
+			t.Fatal("wrong default tier or token counts", item)
+		}
+	}
+}
+
+func TestNativeUsageCumulativeFramesPreserveTierAndKnownBuckets(t *testing.T) {
+	desc, err := (&OpenAIGateway{}).Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback := desc.MeterSchemes[0].Attributes["service_tier"].Default; fallback == nil || *fallback != "default" {
+		t.Fatal(fallback)
+	}
+	var meter apiMeter
+	for _, data := range []string{`{"service_tier":"priority"}`, `{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens":1}}`} {
+		if _, err := meter.observe([]byte(data), "chat"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := meter.observe([]byte(`{"usage":{"completion_tokens":4}}`), "chat")
+	if err != nil || !m.Complete || m.Items[0].Attributes["service_tier"] != "priority" || m.Items[0].Dimensions["input"] != "80" || m.Items[0].Dimensions["output"] != "4" {
+		t.Fatal(m, err)
+	}
+	m, err = nativeAPIUsage([]byte(`{"response":{"usage":{"input_tokens":19,"input_tokens_details":{"cached_tokens":7}}}}`), "responses")
+	if err != nil || m.Complete || m.Items[0].Dimensions["input"] != "12" || m.Items[0].Dimensions["output"] != "" {
+		t.Fatal(m, err)
+	}
+}
+
+func TestNativeUsagePartialTotals(t *testing.T) {
+	for _, data := range []string{`{"usage":{"prompt_tokens":8,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":2}}}`, `{"usage":{"completion_tokens":3,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":2}}}`} {
+		m, err := nativeAPIUsage([]byte(data), "chat")
+		if err != nil || m == nil || m.Complete || m.Items[0].Dimensions["input"] != "6" || m.Items[0].Dimensions["output"] != "3" {
+			t.Fatal(m, err)
+		}
+	}
+	m, err := nativeAPIUsage([]byte(`{"usage":{"total_tokens":11}}`), "chat")
+	if m == nil || err != nil || m.Items[0].Attributes["total_tokens"] != "11" || len(m.Items[0].Dimensions) != 0 {
+		t.Fatal(m, err)
+	}
+}
+
 func TestNativeTokenSchemeDoesNotGuessMissingFacts(t *testing.T) {
 	usage, err := nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2}}`), "chat")
-	if err != nil || usage == nil || usage.Complete {
-		t.Fatal("missing cache/tier inferred", usage, err)
+	if err != nil || usage == nil || usage.Complete || usage.Items[0].Dimensions["input"] != "10" || usage.Items[0].Dimensions["cache_read"] != "" {
+		t.Fatal("missing cache count inferred", usage, err)
 	}
 	_, err = nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10.5,"completion_tokens":2}}`), "chat")
 	if err == nil {
