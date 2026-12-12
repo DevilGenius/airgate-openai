@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,25 +14,28 @@ import (
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
+	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/tidwall/sjson"
 )
 
 const nativeTokenScheme = "openai.api.tokens"
+const nativeAPIBase = "https://api.openai.com"
 
 var _ execution.Executor = (*OpenAIGateway)(nil)
 
 func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error) {
 	capabilities := protocol.Capabilities{Features: []string{"tools", "tool_choice", "parallel_tools", "strict_tools", "structured_output", "sampling", "service_tier", "reasoning"}}
-	endpoint := func(id protocol.ID) execution.Endpoint {
-		paths := []string{"/v1/responses", "/responses"}
-		if id == "chat" {
-			paths = []string{"/v1/chat/completions"}
-		}
-		return execution.Endpoint{Interface: protocol.Interface{Protocol: id, Operation: "generate", Transport: "http"}, HTTPPaths: paths, MeterScheme: nativeTokenScheme, MeterVersion: 1, Capabilities: capabilities}
+	apiRule := execution.BaseURLRule{Default: nativeAPIBase, OptionalSuffix: "/v1"}
+	oauthRule := execution.BaseURLRule{Default: ChatGPTWSURL, OptionalSuffix: "/responses"}
+	endpoint := func(id protocol.ID, rule execution.BaseURLRule) execution.Endpoint {
+		return execution.Endpoint{Interface: protocol.Interface{Protocol: id, Operation: "generate", Transport: "http"}, BaseURLRule: rule, HTTPPaths: generation.HTTPPaths(id), MeterScheme: nativeTokenScheme, MeterVersion: 1, Capabilities: capabilities}
 	}
-	return execution.Description{ContractVersion: 1,
-		Templates: []execution.Template{{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat"), endpoint("responses")}}, {ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses")}}},
+	return execution.Description{ContractVersion: execution.ContractVersion,
+		Templates: []execution.Template{
+			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule)}},
+			{ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses", oauthRule)}},
+		},
 		MeterSchemes: []metering.Scheme{{ID: nativeTokenScheme, Version: 1, Dimensions: metering.TokenDimensions(),
 			Attributes:   map[string]metering.Attribute{"service_tier": {Values: []string{defaultServiceTier, "priority", "flex", "scale"}, Default: new(defaultServiceTier)}},
 			Observations: []string{"reasoning_tokens", "total_tokens"},
@@ -98,7 +100,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 	base := strings.TrimRight(req.Account.Credentials["base_url"], "/")
 	if base == "" {
-		base = "https://api.openai.com"
+		base = nativeAPIBase
 	}
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -195,90 +197,50 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		return result, errors.New("upstream did not return SSE")
 	}
-	reader := bufio.NewReaderSize(response.Body, 64<<10)
-	var event bytes.Buffer
+	reader := generation.NewSSEReader(response.Body)
 	var meter apiMeter
-	terminal := false
 	for {
-		line, err := reader.ReadSlice('\n')
-		if event.Len()+len(line) > 4<<20 {
-			return result, errors.New("upstream SSE event exceeds limit")
+		frame, payload, err := reader.Read()
+		if err == io.EOF {
+			return result, errors.New("upstream stream missing terminal event")
 		}
-		event.Write(line)
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		if err != nil && err != io.EOF {
+		if err != nil {
 			return result, err
 		}
-		if bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n")) || err == io.EOF {
-			data := event.Bytes()
-			payload := ssePayload(data)
-			if len(payload) > 0 {
-				if terminal {
-					return result, errors.New("upstream data after terminal event")
-				}
-				if bytes.Equal(payload, []byte("[DONE]")) {
-					if req.Protocol != "chat" {
-						return result, errors.New("responses stream missing response.completed")
-					}
-					terminal = true
-				} else {
-					usage, observeErr := meter.observe(payload, req.Protocol)
-					if observeErr != nil {
-						return result, observeErr
-					}
-					if usage != nil {
-						result.Usage = usage
-					}
-					if req.Protocol == "responses" {
-						var kind struct {
-							Type     string          `json:"type"`
-							Response json.RawMessage `json:"response"`
-						}
-						if err := json.Unmarshal(payload, &kind); err != nil {
-							return result, err
-						}
-						limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
-						if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {
-							return result, errors.New("upstream generation failed")
-						}
-						terminal = kind.Type == "response.completed" || limitReached
-					}
-				}
+		terminal := bytes.Equal(payload, []byte("[DONE]"))
+		if terminal && req.Protocol != "chat" {
+			return result, errors.New("responses stream missing response.completed")
+		}
+		if !terminal && len(payload) > 0 {
+			usage, err := meter.observe(payload, req.Protocol)
+			if err != nil {
+				return result, err
 			}
-			if len(data) > 0 {
-				if emitErr := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}}); emitErr != nil {
-					return result, emitErr
-				}
+			if usage != nil {
+				result.Usage = usage
 			}
-			event.Reset()
-			if terminal {
-				return result, nil
+			if req.Protocol == "responses" {
+				var kind struct {
+					Type     string          `json:"type"`
+					Response json.RawMessage `json:"response"`
+				}
+				if err := json.Unmarshal(payload, &kind); err != nil {
+					return result, err
+				}
+				limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
+				if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {
+					return result, errors.New("upstream generation failed")
+				}
+				terminal = kind.Type == "response.completed" || limitReached
 			}
 		}
-		if err == io.EOF {
-			break
+		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
+			return result, err
+		}
+		if terminal {
+			return result, nil
 		}
 	}
-	if !terminal {
-		return result, errors.New("upstream stream missing terminal event")
-	}
-	return result, nil
-}
-
-func ssePayload(event []byte) []byte {
-	var data []byte
-	for _, line := range bytes.Split(event, []byte("\n")) {
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if bytes.HasPrefix(line, []byte("data:")) {
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, bytes.TrimPrefix(line[5:], []byte(" "))...)
-		}
-	}
-	return data
 }
 
 func validateNativeTokenRequest(body map[string]json.RawMessage) error {

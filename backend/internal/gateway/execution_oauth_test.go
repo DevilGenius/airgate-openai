@@ -166,7 +166,7 @@ func TestOAuthLimitRejectionIsOnlyReplayableBeforeGeneration(t *testing.T) {
 			if err == nil || result.Evidence == execution.Rejected {
 				t.Fatal("unsafe replay")
 			}
-		} else if err != nil || result.Evidence != execution.Rejected || result.Failure.Class != execution.Unsupported || result.Failure.Scope != "endpoint_parameter" {
+		} else if err != nil || result.Evidence != execution.Rejected || result.Failure.Class != execution.Unsupported || result.Failure.Scope != execution.ScopeEndpointParameter {
 			t.Fatal(result, err)
 		}
 	}
@@ -201,7 +201,7 @@ func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
 			t.Fatal(calls, err)
 		}
 		if reject {
-			if result.Evidence != execution.Rejected || result.Failure == nil || result.Failure.Scope != "endpoint_parameter" || sink.Len() != 0 {
+			if result.Evidence != execution.Rejected || result.Failure == nil || result.Failure.Scope != execution.ScopeEndpointParameter || sink.Len() != 0 {
 				t.Fatal(result)
 			}
 		} else if result.Status != execution.Completed || result.Usage == nil || !result.Usage.Complete || !strings.Contains(sink.String(), `"status":"incomplete"`) {

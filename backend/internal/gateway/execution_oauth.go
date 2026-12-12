@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/protocol"
+	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/gorilla/websocket"
 )
@@ -188,7 +188,7 @@ func (e oauthParameterError) unsupportedLimit() bool {
 
 func unsupportedOAuthLimit() execution.Result {
 	result := executionFailure(execution.Rejected, execution.Unsupported, "This OAuth endpoint does not support max_output_tokens. Omit the output token limit or use a route that supports it.")
-	result.Failure.Scope = "endpoint_parameter"
+	result.Failure.Scope = execution.ScopeEndpointParameter
 	return result
 }
 
@@ -216,7 +216,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 			}
 			if event.Type == "error" && !started && (event.Error.Type == "usage_limit_reached" || event.Error.Code == "usage_limit_reached") {
 				failure := executionFailure(execution.Rejected, execution.RateLimited, "OAuth account usage limit reached")
-				failure.Failure.Scope = "account"
+				failure.Failure.Scope = execution.ScopeAccount
 				return failure, nil
 			}
 			if event.Type == "error" && event.Error.Type == "invalid_request_error" && !started {
@@ -270,24 +270,14 @@ func nativeOAuthEndpoint(base string) (*url.URL, error) {
 }
 
 func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) error {
-	var limit json.RawMessage
-	for _, key := range []string{"max_output_tokens", "max_completion_tokens", "max_tokens"} {
-		raw, ok := body[key]
-		if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			continue
-		}
-		if limit != nil {
-			return errors.New("conflicting output token limits")
-		}
-		var n int64
-		if json.Unmarshal(raw, &n) != nil || n <= 0 {
-			return errors.New("max_output_tokens must be a positive integer")
-		}
-		limit = raw
+	key, _, err := generation.OutputLimit(body)
+	if err != nil {
+		return err
 	}
+	limit := body[key]
 	delete(body, "max_tokens")
 	delete(body, "max_completion_tokens")
-	if limit == nil {
+	if key == "" {
 		delete(body, "max_output_tokens")
 	} else {
 		body["max_output_tokens"] = limit
@@ -370,31 +360,17 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		mediaType, _, _ := mime.ParseMediaType(contentType)
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType), nil
 	}
-	scanner := bufio.NewScanner(response.Body)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	reader := generation.NewSSEReader(response.Body)
 	return consumeNativeOAuth(ctx, sink, stream, func() ([]byte, []byte, error) {
-		var frame bytes.Buffer
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			if len(line) > 0 && line[0] != ':' && !bytes.HasPrefix(line, []byte("data:")) && !bytes.HasPrefix(line, []byte("event:")) && !bytes.HasPrefix(line, []byte("id:")) && !bytes.HasPrefix(line, []byte("retry:")) {
-				return nil, nil, errors.New("OAuth upstream returned a non-SSE body")
+		for {
+			frame, payload, err := reader.Read()
+			if err == io.EOF {
+				return nil, nil, errors.New("OAuth SSE missing terminal event")
 			}
-			if frame.Len()+len(line)+1 > 4<<20 {
-				return nil, nil, errors.New("OAuth SSE event exceeds limit")
-			}
-			frame.Write(line)
-			frame.WriteByte('\n')
-			if len(line) == 0 {
-				if payload := ssePayload(frame.Bytes()); len(payload) > 0 {
-					return payload, frame.Bytes(), nil
-				}
-				frame.Reset()
+			if err != nil || len(payload) > 0 {
+				return payload, frame, err
 			}
 		}
-		if err := scanner.Err(); err != nil {
-			return nil, nil, err
-		}
-		return nil, nil, errors.New("OAuth SSE missing terminal event")
 	})
 }
 
