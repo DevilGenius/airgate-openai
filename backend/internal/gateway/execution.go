@@ -97,9 +97,6 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		}
 	}
 	base := strings.TrimRight(req.Account.Credentials["base_url"], "/")
-	if req.Endpoint != "" {
-		base = strings.TrimRight(req.Endpoint, "/")
-	}
 	if base == "" {
 		base = "https://api.openai.com"
 	}

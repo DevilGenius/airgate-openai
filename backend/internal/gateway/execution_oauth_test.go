@@ -19,7 +19,7 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 		upgrader := websocket.Upgrader{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
-			if r.Header.Get("Authorization") != "Bearer access" {
+			if r.URL.Path != "/codex/responses" || r.Header.Get("Authorization") != "Bearer access" {
 				t.Error("OAuth token missing")
 			}
 			conn, err := upgrader.Upgrade(w, r, nil)
@@ -47,8 +47,7 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 		req := nativeExecutionRequest(server.URL)
 		req.Protocol = "responses"
 		req.Account.Type = "oauth"
-		req.Account.Credentials = map[string]string{"access_token": "access"}
-		req.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http")
+		req.Account.Credentials = map[string]string{"access_token": "access", "base_url": "ws" + strings.TrimPrefix(server.URL, "http") + "/codex"}
 		req.Input.Native.Body, _ = json.Marshal(map[string]any{"model": "original", "input": "hello", "stream": stream, "vendor_option": "preserved", "max_output_tokens": nil})
 		sink := &nativeExecutionSink{}
 		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
@@ -70,6 +69,24 @@ func TestNativeOAuthExpiredCredentialsCannotSendGeneration(t *testing.T) {
 	result, err := (&OpenAIGateway{}).Execute(context.Background(), req, &nativeExecutionSink{})
 	if err != nil || result.Evidence != execution.NotSent || result.Failure.Class != execution.Authentication {
 		t.Fatal(result, err)
+	}
+}
+
+func TestNativeOAuthAccountBaseURL(t *testing.T) {
+	for base, want := range map[string]string{
+		"":                                    ChatGPTWSURL,
+		"https://example.test/v1/":            "https://example.test/v1/responses",
+		"wss://example.test/codex/responses/": "wss://example.test/codex/responses",
+	} {
+		u, err := nativeOAuthEndpoint(base)
+		if err != nil || u.String() != want {
+			t.Fatalf("base URL %q: got %v, %v; want %s", base, u, err, want)
+		}
+	}
+	for _, invalid := range []string{"https://user:secret@example.test", "https://example.test?token=secret", "https://example.test#fragment", "file:///responses"} {
+		if _, err := nativeOAuthEndpoint(invalid); err == nil {
+			t.Fatal("accepted invalid OAuth account URL")
+		}
 	}
 }
 
@@ -173,10 +190,9 @@ func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
 			_, _ = w.Write([]byte(`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"service_tier":"default","output":[],"usage":{"input_tokens":2,"output_tokens":32,"input_tokens_details":{"cached_tokens":0}}}}` + "\n\n"))
 		}))
 		req := nativeExecutionRequest(server.URL)
-		req.Endpoint = server.URL
 		req.Protocol = "responses"
 		req.Account.Type = "oauth"
-		req.Account.Credentials = map[string]string{"access_token": "access"}
+		req.Account.Credentials = map[string]string{"access_token": "access", "base_url": server.URL}
 		req.Input.Native.Body = []byte(`{"input":"hello","max_output_tokens":32}`)
 		sink := &nativeExecutionSink{}
 		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
@@ -226,7 +242,7 @@ func TestNativeOAuthSSEUsesExplicitTransportWithoutRetry(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer access" {
+		if r.Method != "POST" || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer access" {
 			t.Error("invalid SSE request")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -236,8 +252,7 @@ func TestNativeOAuthSSEUsesExplicitTransportWithoutRetry(t *testing.T) {
 	req := nativeExecutionRequest(server.URL)
 	req.Protocol = "responses"
 	req.Account.Type = "oauth"
-	req.Endpoint = server.URL
-	req.Account.Credentials = map[string]string{"access_token": "access"}
+	req.Account.Credentials = map[string]string{"access_token": "access", "base_url": server.URL + "/v1/"}
 	req.Input.Native.Body = []byte(`{"model":"x","input":"hello","stream":true}`)
 	sink := &nativeExecutionSink{}
 	result, err := (&OpenAIGateway{}).Execute(context.Background(), req, sink)
@@ -260,8 +275,7 @@ func TestNativeOAuthSSEWithoutContentTypeStillRequiresTerminal(t *testing.T) {
 		req := nativeExecutionRequest(server.URL)
 		req.Protocol = "responses"
 		req.Account.Type = "oauth"
-		req.Endpoint = server.URL
-		req.Account.Credentials = map[string]string{"access_token": "access"}
+		req.Account.Credentials = map[string]string{"access_token": "access", "base_url": server.URL}
 		req.Input.Native.Body = []byte(`{"model":"x","input":"hello","stream":true}`)
 		result, err := (&OpenAIGateway{}).Execute(context.Background(), req, &nativeExecutionSink{})
 		server.Close()

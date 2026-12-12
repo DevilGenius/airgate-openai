@@ -101,7 +101,11 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if err := validateNativeTokenRequest(body); err != nil {
 		return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
 	}
-	if err := normalizeNativeOAuthBody(body, req.Endpoint); err != nil {
+	upstream, err := nativeOAuthEndpoint(req.Account.Credentials["base_url"])
+	if err != nil {
+		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+	}
+	if err := normalizeNativeOAuthBody(body, upstream.String()); err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
 	}
 	stream := false
@@ -117,15 +121,8 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if _, ok := body["instructions"]; !ok {
 		body["instructions"] = json.RawMessage(`""`)
 	}
-	base := ChatGPTWSURL
-	if req.Endpoint != "" {
-		base = req.Endpoint
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ws" && u.Scheme != "wss") {
-		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid OAuth endpoint"), nil
-	}
-	if strings.HasPrefix(base, "https://") || strings.HasPrefix(base, "http://") {
+	base := upstream.String()
+	if upstream.Scheme == "https" || upstream.Scheme == "http" {
 		return g.executeOAuthSSE(ctx, req, sink, stream, credentials, base, body)
 	}
 	conn, response, err := DialWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs"})
@@ -247,6 +244,25 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, r
 			return result, nil
 		}
 	}
+}
+
+// The OAuth credential owns its server and optional base path; Responses is
+// the only native OAuth interface regardless of the upstream transport.
+func nativeOAuthEndpoint(base string) (*url.URL, error) {
+	if base == "" {
+		base = ChatGPTWSURL
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ws" && u.Scheme != "wss") {
+		return nil, errors.New("invalid OAuth account base URL")
+	}
+	// Preserve escaped base paths when joining the protocol path.
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	if !strings.HasSuffix(u.EscapedPath(), "/responses") {
+		u = u.JoinPath("responses")
+	}
+	return u, nil
 }
 
 func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) error {
