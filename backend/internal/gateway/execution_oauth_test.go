@@ -66,6 +66,27 @@ func TestNativeOAuthWebSocketKeepsResponsesWireFormat(t *testing.T) {
 	}
 }
 
+func TestNativeOAuthReportsHTTPRejectionBeforeGeneration(t *testing.T) {
+	for _, code := range []int{401, 403, 429, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(code)
+		}))
+		for _, scheme := range []string{"ws", "http"} {
+			req := nativeExecutionRequest(server.URL)
+			req.Protocol = "responses"
+			req.Account.Type = "oauth"
+			req.Account.Credentials = map[string]string{"access_token": "access", "base_url": scheme + strings.TrimPrefix(server.URL, "http") + "/codex"}
+			req.Input.Native.Body = []byte(`{"model":"original","input":"hello"}`)
+			result, err := (&OpenAIGateway{}).Execute(t.Context(), req, &nativeExecutionSink{})
+			if err != nil || result.Validate() != nil || result.Failure == nil || result.Failure.HTTPStatus != code || (code == 429 && result.Failure.RetryAfter != 7*time.Second) || (scheme == "ws") != (result.Evidence == execution.NotSent) {
+				t.Errorf("%s %d: %+v failure=%+v err=%v", scheme, code, result, result.Failure, err)
+			}
+		}
+		server.Close()
+	}
+}
+
 func TestNativeOAuthExpiredCredentialsCannotSendGeneration(t *testing.T) {
 	req := nativeExecutionRequest("http://127.0.0.1:1")
 	req.Protocol = "responses"

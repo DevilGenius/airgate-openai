@@ -132,8 +132,10 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 			if response.Body != nil {
 				response.Body.Close()
 			}
-			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-				return executionFailure(execution.NotSent, execution.Authentication, "OAuth handshake rejected"), nil
+			if response.StatusCode >= 400 {
+				failure := execution.HTTPFailure(response.StatusCode, response.Header)
+				failure.Evidence = execution.NotSent // no response.create frame sent
+				return failure, nil
 			}
 		}
 		return executionFailure(execution.NotSent, execution.Transient, "OAuth handshake failed"), nil
@@ -344,21 +346,9 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 			if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&rejection) == nil && rejection.Error.unsupportedLimit() {
 				return unsupportedOAuthLimit(), nil
 			}
-		} else {
-			_, _ = io.CopyN(io.Discard, response.Body, 64<<10)
+			return execution.HTTPFailure(response.StatusCode, response.Header), nil
 		}
-		class, evidence := execution.InvalidRequest, execution.Rejected
-		switch response.StatusCode {
-		case 401, 403:
-			class = execution.Authentication
-		case 429:
-			class = execution.RateLimited
-		default:
-			if response.StatusCode >= 500 {
-				class, evidence = execution.Transient, execution.PossiblyExecuted
-			}
-		}
-		return executionFailure(evidence, class, "OAuth HTTP "+strconv.Itoa(response.StatusCode)), nil
+		return nativeHTTPFailure(response), nil
 	}
 	contentType := response.Header.Get("Content-Type")
 	// Some Codex edges omit Content-Type. Still require valid native events and

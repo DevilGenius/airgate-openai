@@ -62,12 +62,13 @@ func TestNativeExecutionUsesMappedModelAndReportsOnlyUsage(t *testing.T) {
 }
 
 func TestNativeExecutionDoesNotRetryOrFollowRedirect(t *testing.T) {
-	for _, code := range []int{429, 503, 307} {
+	for _, code := range []int{401, 403, 429, 503, 307} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				w.Header().Set("Location", "/another-generation")
+				w.Header().Set("Retry-After", "17")
 				w.WriteHeader(code)
 			}))
 			defer server.Close()
@@ -75,10 +76,32 @@ func TestNativeExecutionDoesNotRetryOrFollowRedirect(t *testing.T) {
 			if err != nil || result.Status != execution.Failed || calls != 1 {
 				t.Fatal(result, err, calls)
 			}
+			if result.Failure.HTTPStatus != code || (code == 429 && result.Failure.RetryAfter != 17*time.Second) {
+				t.Fatal(result.Failure)
+			}
 			if code == 503 && result.Evidence != execution.PossiblyExecuted {
 				t.Fatal("unsafe replay evidence")
 			}
 		})
+	}
+}
+
+func TestNativeHTTPFailureScope(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		class  execution.FailureClass
+		scope  execution.FailureScope
+	}{
+		{502, `{"error":{"message":"overloaded"}}`, execution.Transient, execution.ScopeModelFamily},
+		{502, `{"error":{"message":"bad gateway"}}`, execution.Transient, ""},
+		{403, `{"error":{"code":"insufficient_quota"}}`, execution.QuotaExhausted, ""},
+		{403, `{"error":{"code":"quota_information_unavailable"}}`, execution.Authentication, ""},
+	} {
+		result := nativeHTTPFailure(&http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))})
+		if result.Validate() != nil || result.Failure.Class != tc.class || result.Failure.Scope != tc.scope || result.Failure.HTTPStatus != tc.status {
+			t.Fatal(tc, result.Failure)
+		}
 	}
 }
 

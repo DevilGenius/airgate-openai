@@ -173,21 +173,11 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		_, _ = io.CopyN(io.Discard, response.Body, 64<<10)
-		class, evidence := execution.InvalidRequest, execution.Rejected
-		switch response.StatusCode {
-		case 401, 403:
-			class = execution.Authentication
-		case 429:
-			class = execution.RateLimited
-		case 404, 405:
-			class = execution.Unsupported
-		default:
-			if response.StatusCode >= 500 {
-				class, evidence = execution.Transient, execution.PossiblyExecuted
-			}
+		failure := nativeHTTPFailure(response)
+		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+			failure.Failure.Class = execution.Unsupported
 		}
-		return executionFailure(evidence, class, "upstream HTTP "+strconv.Itoa(response.StatusCode)), nil
+		return failure, nil
 	}
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed}
 	if !stream {
@@ -282,6 +272,24 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			return result, nil
 		}
 	}
+}
+
+// Only explicit provider signals can narrow a 5xx to a model family or
+// distinguish exhausted quota from a temporary permission failure. Never
+// propagate an upstream response body into credential state or the journal.
+func nativeHTTPFailure(response *http.Response) execution.Result {
+	result := execution.HTTPFailure(response.StatusCode, response.Header)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	if err != nil {
+		return result
+	}
+	switch {
+	case response.StatusCode >= 500 && isOverloadedText(string(body)):
+		result.Failure.Scope = execution.ScopeModelFamily
+	case (response.StatusCode == 402 || response.StatusCode == 403) && hasQuotaExhaustionCode(body):
+		result.Failure.Class = execution.QuotaExhausted
+	}
+	return result
 }
 
 func validateNativeTokenRequest(body map[string]json.RawMessage) error {
