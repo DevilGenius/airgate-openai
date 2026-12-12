@@ -7,9 +7,10 @@ import (
 
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
+	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 )
 
-const defaultServiceTier = "default"
+const defaultServiceTier = generation.DefaultServiceTier
 
 type apiTokenDetails struct {
 	Cached    *int64 `json:"cached_tokens"`

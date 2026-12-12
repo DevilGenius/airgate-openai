@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DevilGenius/airgate-sdk/devkit/modelprobe"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/model"
@@ -789,6 +790,10 @@ func buildCodexUsageWindows(snapshot *CodexUsageSnapshot, limitName string, now 
 // HandleRequest 处理 Core 透传的自定义请求（实现 sdk.RequestHandler 接口）
 func (g *OpenAIGateway) HandleRequest(ctx context.Context, method, path, _ string, _ http.Header, body []byte) (int, http.Header, []byte, error) {
 	switch path {
+	case "accounts/models":
+		return modelprobe.Handle(ctx, method, body, nativeAPIBase, func(headers http.Header, key string) {
+			headers.Set("Authorization", "Bearer "+key)
+		})
 	case "accounts/cognition-test-policy":
 		if method != http.MethodGet {
 			return http.StatusMethodNotAllowed, nil, jsonError("method not allowed"), nil

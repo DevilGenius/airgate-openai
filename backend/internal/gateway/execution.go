@@ -21,7 +21,7 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-const nativeTokenScheme = "openai.api.tokens"
+const nativeTokenScheme = generation.ChatTokens
 const nativeAPIBase = "https://api.openai.com"
 
 var _ execution.Executor = (*OpenAIGateway)(nil)
@@ -38,10 +38,7 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule), imageEndpoint(false, apiRule), imageEndpoint(true, apiRule)}},
 			{ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses", oauthRule)}},
 		},
-		MeterSchemes: []metering.Scheme{{ID: nativeTokenScheme, Version: 1, Dimensions: metering.TokenDimensions(),
-			Attributes:   map[string]metering.Attribute{"service_tier": {Values: []string{defaultServiceTier, "priority", "flex", "scale"}, Default: new(defaultServiceTier)}},
-			Observations: []string{"reasoning_tokens", "total_tokens"},
-		}, {ID: imageMeterScheme, Version: 1, Dimensions: []string{metering.OutputImages}}},
+		MeterSchemes: []metering.Scheme{generation.TokenMeter("responses"), {ID: imageMeterScheme, Version: 1, Dimensions: []string{metering.OutputImages}}},
 	}, nil
 }
 
