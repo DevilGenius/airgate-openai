@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -14,6 +15,100 @@ import (
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
+
+func TestExecutionPolicyFacts(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		class  execution.FailureClass
+		scope  execution.FailureScope
+		delay  time.Duration
+	}{
+		{400, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":133107}}`, execution.RateLimited, execution.ScopeAccount, 133107 * time.Second},
+		{403, `{"error":{"message":"Rate limit, please try again in 5m"}}`, execution.RateLimited, execution.ScopeModelFamily, 5 * time.Minute},
+		{429, `{"error":{"code":"rate_limit_exceeded","message":"try again in 0.7s"}}`, execution.RateLimited, execution.ScopeModelFamily, 700 * time.Millisecond},
+		{402, `Account balance is exhausted. Please recharge.`, execution.QuotaExhausted, "", 0},
+		{402, `{"error":{"code":"deactivated_workspace"}}`, execution.AccountDisabled, execution.ScopeAccount, 0},
+		{403, `{"error":{"message":"not an active member of the selected workspace"}}`, execution.AccountDisabled, execution.ScopeAccount, 0},
+		{400, `{"error":{"message":"Account suspended"}}`, execution.AccountDisabled, execution.ScopeAccount, 0},
+		{400, `{"error":{"message":"model does not support reasoning effort none"}}`, execution.InvalidRequest, "", 0},
+		{400, `{"error":{"code":"model_not_supported"}}`, execution.Unsupported, "", 0},
+		{400, `{"error":{"message":"overloaded"}}`, execution.Transient, execution.ScopeModelFamily, 0},
+		{400, `{"error":{"code":"invalid_encrypted_content","message":"Rate limit"}}`, execution.InvalidRequest, "", 0},
+	} {
+		got := nativeHTTPFailure(&http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, "responses", false)
+		f := got.Failure
+		if got.Validate() != nil || f.Class != tc.class || f.Scope != tc.scope || f.RetryAfter != tc.delay || f.HTTPStatus != tc.status || string(got.UpstreamErrorBody()) != tc.body {
+			t.Errorf("%s: %+v", tc.body, f)
+		}
+	}
+}
+
+func TestExecutionImageMinimumCooldown(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(429)
+	}))
+	defer server.Close()
+	req := nativeExecutionRequest(server.URL)
+	req.Interface = imageGenerate
+	req.Input.Native.Body = []byte(`{"prompt":"test"}`)
+	r, err := (&OpenAIGateway{}).Execute(t.Context(), req, new(nativeExecutionSink))
+	if err != nil || r.Validate() != nil || r.Failure == nil || r.Failure.RetryAfter != time.Minute {
+		t.Fatal(r, err)
+	}
+}
+
+func TestExecutionUsageSnapshotBeforeLimitDoesNotStartGeneration(t *testing.T) {
+	const id = 818037
+	frames := []string{
+		`{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":93,"reset_after_seconds":33}}}`,
+		`{"type":"error","error":{"type":"usage_limit_reached","resets_in_seconds":33}}`,
+	}
+	sink := new(nativeExecutionSink)
+	r, err := consumeNativeOAuth(t.Context(), "818037", sink, true, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+		data := []byte(frames[0])
+		frames = frames[1:]
+		return data, data, nil
+	})
+	snapshot := GetCodexUsage(id)
+	if err != nil || r.Evidence != execution.Rejected || r.Failure.RetryAfter != 33*time.Second || sink.Len() != 0 || snapshot == nil || snapshot.PrimaryUsedPercent != 93 {
+		t.Fatal(r, err, snapshot)
+	}
+}
+
+func TestExecutionOAuthModelEntitlement(t *testing.T) {
+	const problem = `{"type":"invalid_request_error","message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account."}`
+	for _, stream := range []bool{true, false} {
+		body := `{"error":` + problem + `}`
+		if stream {
+			body = `{"type":"error","status":400,"error":` + problem + `}`
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+body+"\n\n")
+			} else {
+				w.WriteHeader(400)
+				_, _ = io.WriteString(w, body)
+			}
+		}))
+		req := nativeExecutionRequest(server.URL)
+		req.Protocol, req.Account.Type = "responses", "oauth"
+		req.Account.Credentials = map[string]string{"access_token": "test", "base_url": server.URL}
+		req.Input.Native.Body = []byte(`{"input":"test","stream":true}`)
+		got, err := (&OpenAIGateway{}).Execute(t.Context(), req, new(nativeExecutionSink))
+		server.Close()
+		if err != nil || got.Validate() != nil || got.Evidence != execution.Rejected || got.Failure.Class != execution.ModelAccessDenied || got.Failure.Scope != execution.ScopeModelFamily || string(got.UpstreamErrorBody()) != body || (got.Failure.HTTPStatus == 0) != stream {
+			t.Fatalf("stream=%v result=%+v failure=%+v err=%v", stream, got, got.Failure, err)
+		}
+		for i, want := range []time.Duration{time.Minute, 3 * time.Minute, 10 * time.Minute, 30 * time.Minute, 2 * time.Hour, 2 * time.Hour} {
+			if got.Failure.Backoff.Delay(int64(i+1)) != want {
+				t.Fatalf("step %d: %+v", i+1, got.Failure.Backoff)
+			}
+		}
+	}
+}
 
 func TestNativeContextRejectionAcrossTransports(t *testing.T) {
 	const problem = `{"type":"invalid_request_error","code":"context_length_exceeded","message":"private provider detail"}`

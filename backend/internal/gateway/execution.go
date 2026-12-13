@@ -87,7 +87,8 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		}
 	}
 	if req.Account.Type == "oauth" {
-		return g.executeOAuthNative(ctx, req, sink)
+		result, err := g.executeOAuthNative(ctx, req, sink)
+		return applyOAuthAccessPolicy(req, result), err
 	}
 	if req.Account.Platform != "openai" || req.Account.Type != "apikey" || req.Account.Credentials["api_key"] == "" || req.Input.Native == nil || req.Input.Semantic != nil || req.Continuation != nil || sink == nil || req.Model == "" || req.Deadline.IsZero() {
 		return executionFailure(execution.NotSent, execution.Unsupported, "unsupported native execution request"), nil
@@ -196,9 +197,15 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "upstream transport failed"), err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if snapshot := parseCodexUsageFromHeaders(response.Header); snapshot != nil {
+		StoreCodexUsage(id, snapshot)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		failure := nativeHTTPFailure(response, req.Protocol, false)
-		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+		if image && failure.Failure.Class == execution.RateLimited {
+			failure.Failure.RetryAfter = max(failure.Failure.RetryAfter, imageRateLimitMinRetryAfter)
+		}
+		if failure.Failure.Class == execution.InvalidRequest && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed) {
 			failure.Failure.Class = execution.Unsupported
 		}
 		return failure, nil
@@ -239,7 +246,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			if result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
-			return result.WithUpstreamError(data), errors.New("upstream returned an unsuccessful generation")
+			return nativeEventFailure(result, data, false)
 		}
 		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
 			result.Timing.FirstTokenMs = result.Timing.FirstEventMs
@@ -284,7 +291,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			}
 			if event.failed() {
 				cacheNativeSafetyRejection(ctx, payload)
-				return result.WithUpstreamError(payload), errors.New("upstream generation failed")
+				return nativeEventFailure(result, payload, emitted)
 			}
 			if req.Protocol == "responses" {
 				if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {

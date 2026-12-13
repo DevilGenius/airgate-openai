@@ -101,14 +101,6 @@ func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bo
 				result.Failure.HTTPStatus = response.StatusCode
 			}
 		}
-	case http.StatusPaymentRequired, http.StatusForbidden:
-		if hasQuotaExhaustionCode(body) {
-			result.Failure.Class = execution.QuotaExhausted
-		}
-	default:
-		if response.StatusCode >= 500 && isOverloadedText(string(body)) {
-			result.Failure.Scope = execution.ScopeModelFamily
-		}
 	}
-	return result
+	return applyNativePolicy(result)
 }

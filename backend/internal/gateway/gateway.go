@@ -221,7 +221,6 @@ func (g *OpenAIGateway) forwardWithinResponseLimit(ctx context.Context, req *pro
 		"proxy_target", redactProxyURL(proxyURL),
 	)
 	outcome, err := g.forwardHTTP(ctx, req)
-	outcome = applyForwardOutcomePolicies(logger, req, outcome)
 	hashFinish := hashRequest.Finish(outcome, err)
 	if hashFinish.EncryptedContentSanitized {
 		logger.Info("encrypted_content_violation_retry_sanitized",

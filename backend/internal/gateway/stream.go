@@ -1066,7 +1066,7 @@ func collectImageGenCallSummaryFromItem(item gjson.Result) (bool, string) {
 }
 
 // retryDelayPattern 匹配 "try again in Ns" / "try again in Nms" 格式
-var retryDelayPattern = regexp.MustCompile(`(?i)try again in\s*(\d+(?:\.\d+)?)\s*(s|ms|seconds?)`)
+var retryDelayPattern = regexp.MustCompile(`(?i)(?:try again in|retry after)\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|seconds?|s|minutes?|m|hours?|h)\b`)
 
 // parseRetryDelay 从错误消息中提取建议重试延迟
 func parseRetryDelay(msg string) time.Duration {
@@ -1078,11 +1078,16 @@ func parseRetryDelay(msg string) time.Duration {
 	if err != nil {
 		return 0
 	}
-	unit := strings.ToLower(matches[2])
-	if unit == "ms" {
-		return time.Duration(val * float64(time.Millisecond))
+	unit := time.Second
+	switch strings.ToLower(matches[2]) {
+	case "ms", "millisecond", "milliseconds":
+		unit = time.Millisecond
+	case "m", "minute", "minutes":
+		unit = time.Minute
+	case "h", "hour", "hours":
+		unit = time.Hour
 	}
-	return time.Duration(val * float64(time.Second))
+	return time.Duration(min(val*float64(unit), float64(7*24*time.Hour)))
 }
 
 func containsAny(values ...string) bool {

@@ -136,7 +136,10 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 				defer func() { _ = response.Body.Close() }()
 			}
 			if response.StatusCode >= 400 {
-				failure := execution.ReadHTTPFailure(response)
+				failure := nativeHTTPFailure(response, req.Protocol, false)
+				if response.StatusCode == http.StatusPaymentRequired && failure.Failure.Class == execution.InvalidRequest {
+					failure.Failure.Class, failure.Failure.Scope = execution.AccountDisabled, execution.ScopeAccount
+				}
 				failure.Evidence = execution.NotSent // no response.create frame sent
 				return failure, nil
 			}
@@ -154,7 +157,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	if err := conn.WriteJSON(body); err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "WebSocket send failed"), err
 	}
-	return consumeNativeOAuth(ctx, sink, stream, start, timing, func() ([]byte, []byte, error) {
+	return consumeNativeOAuth(ctx, req.Account.ID, sink, stream, start, timing, func() ([]byte, []byte, error) {
 		if err := conn.SetReadDeadline(req.Deadline); err != nil {
 			return nil, nil, err
 		}
@@ -195,7 +198,7 @@ func unsupportedOAuthLimit() execution.Result {
 	return result
 }
 
-func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
+func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed, Timing: timing}
 	started := false
 	var meter apiMeter
@@ -209,6 +212,14 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		if err := json.Unmarshal(data, &event); err != nil {
 			return result, err
 		}
+		if event.Type == "codex.rate_limits" && !event.failed() {
+			if id, err := strconv.ParseInt(accountID, 10, 64); err == nil && id > 0 {
+				if snapshot := parseCodexUsageFromSSEEvent(data); snapshot != nil {
+					StoreCodexUsage(id, snapshot)
+				}
+			}
+			continue
+		}
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
@@ -218,19 +229,10 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
 			var problem oauthParameterError
-			if !started && event.Type == "error" && json.Unmarshal(event.Error, &problem) == nil {
-				switch {
-				case problem.unsupportedLimit():
-					return unsupportedOAuthLimit().WithUpstreamError(data), nil
-				case problem.Type == "usage_limit_reached" || problem.Code == "usage_limit_reached":
-					failure := executionFailure(execution.Rejected, execution.RateLimited, "OAuth account usage limit reached")
-					failure.Failure.Scope = execution.ScopeAccount
-					return failure.WithUpstreamError(data), nil
-				case problem.Type == "invalid_request_error":
-					return executionFailure(execution.Rejected, execution.InvalidRequest, "Codex rejected native request parameters").WithUpstreamError(data), nil
-				}
+			if !started && event.Type == "error" && json.Unmarshal(event.Error, &problem) == nil && problem.unsupportedLimit() {
+				return unsupportedOAuthLimit().WithUpstreamError(data), nil
 			}
-			return result.WithUpstreamError(data), errors.New("OAuth generation did not complete")
+			return nativeEventFailure(result, data, started)
 		}
 		started = true
 		terminal := event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
@@ -345,6 +347,9 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth HTTP send failed"), err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if snapshot := parseCodexUsageFromHeaders(response.Header); snapshot != nil {
+		StoreCodexUsage(id, snapshot)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nativeHTTPFailure(response, req.Protocol, body["max_output_tokens"] != nil), nil
 	}
@@ -356,7 +361,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType), nil
 	}
 	reader := generation.NewSSEReader(response.Body)
-	return consumeNativeOAuth(ctx, sink, stream, start, execution.Timing{}, func() ([]byte, []byte, error) {
+	return consumeNativeOAuth(ctx, req.Account.ID, sink, stream, start, execution.Timing{}, func() ([]byte, []byte, error) {
 		for {
 			frame, payload, err := reader.Read()
 			if err == io.EOF {

@@ -276,19 +276,8 @@ func applyOpenAIRateLimitReset(failure *responsesFailureError, errNode gjson.Res
 	if failure == nil || failure.Kind != responsesFailureKindRateLimited {
 		return
 	}
-	if secs := errNode.Get("resets_in_seconds"); secs.Exists() {
-		if v := secs.Int(); v > 0 {
-			failure.RetryAfter = time.Duration(v) * time.Second
-			return
-		}
-	}
-	if resetsAt := errNode.Get("resets_at"); resetsAt.Exists() {
-		if ts := resetsAt.Int(); ts > 0 {
-			until := time.Until(time.Unix(ts, 0))
-			if until > 0 {
-				failure.RetryAfter = until
-			}
-		}
+	if delay := openAIResetDelay(errNode); delay > 0 {
+		failure.RetryAfter = delay
 	}
 }
 

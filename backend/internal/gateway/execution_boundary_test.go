@@ -36,7 +36,7 @@ func TestOAuthNativeDocumentRecoversSparseOutput(t *testing.T) {
 		`{"type":"response.completed","response":{"output":[],"usage":{"input_tokens":11,"input_tokens_details":{"cached_tokens":0},"output_tokens":3},"extra":9007199254740993}}`,
 	}
 	sink := &nativeExecutionSink{}
-	result, err := consumeNativeOAuth(t.Context(), sink, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+	result, err := consumeNativeOAuth(t.Context(), "1", sink, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 		if len(events) == 0 {
 			return nil, nil, io.EOF
 		}

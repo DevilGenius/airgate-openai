@@ -186,7 +186,7 @@ func TestBuiltinCodexValidatesLimitsBeforeStripping(t *testing.T) {
 func TestOAuthLimitRejectionIsOnlyReplayableBeforeGeneration(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		calls := 0
-		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+		result, err := consumeNativeOAuth(context.Background(), "1", &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 			calls++
 			if started && calls == 1 {
 				return []byte(`{"type":"response.created"}`), nil, nil
@@ -253,7 +253,7 @@ func TestNativeOAuthUpstreamErrorEvents(t *testing.T) {
 	} {
 		sink := &nativeExecutionSink{}
 		calls := 0
-		result, err := consumeNativeOAuth(t.Context(), sink, true, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+		result, err := consumeNativeOAuth(t.Context(), "1", sink, true, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 			calls++
 			if calls != 1 {
 				t.Fatal("read beyond terminal error")
@@ -287,7 +287,7 @@ func TestNativeOAuthHTTPUpstreamError(t *testing.T) {
 }
 
 func TestNativeOAuthValidationRejectionIsNotUnknownUsage(t *testing.T) {
-	result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+	result, err := consumeNativeOAuth(context.Background(), "1", &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 		return []byte(`{"type":"error","error":{"type":"invalid_request_error"}}`), nil, nil
 	})
 	if err != nil || result.Evidence != execution.Rejected || result.Failure.Class != execution.InvalidRequest {
@@ -298,7 +298,7 @@ func TestNativeOAuthValidationRejectionIsNotUnknownUsage(t *testing.T) {
 func TestNativeOAuthQuotaRejectionOnlyBeforeGeneration(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		calls := 0
-		result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+		result, err := consumeNativeOAuth(context.Background(), "1", &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 			calls++
 			if started && calls == 1 {
 				return []byte(`{"type":"response.created"}`), nil, nil

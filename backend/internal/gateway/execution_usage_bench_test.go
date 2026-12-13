@@ -55,7 +55,7 @@ func BenchmarkOAuthTerminalUsage(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		sink.Reset()
-		result, err := consumeNativeOAuth(b.Context(), &sink, true, time.Now(), execution.Timing{}, read)
+		result, err := consumeNativeOAuth(b.Context(), "1", &sink, true, time.Now(), execution.Timing{}, read)
 		if err != nil || result.Usage == nil || !result.Usage.Complete {
 			b.Fatal(result, err)
 		}
