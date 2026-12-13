@@ -3,7 +3,7 @@ package basispoints
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 
 	"strings"
@@ -118,7 +118,7 @@ func TestPreparedRequestFullToolHistoryNeedsNoPriorRequest(t *testing.T) {
 				if got := mustTestValue[object](t, input[len(input)-1]); got["output"] != result["output"] || got["call_id"] != call["call_id"] {
 					t.Fatal("full-history replay changed tool result")
 				}
-				encoded, _ := json.Marshal(input)
+				encoded, _ := json.Marshal(input, json.Deterministic(true))
 				if previousInput != "" && previousInput != string(encoded) {
 					t.Fatal("input changed across independent requests/accounts")
 				}

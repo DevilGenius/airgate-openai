@@ -1,11 +1,13 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 // translateNativePlan adapts only a declared client plan tool. It never executes
@@ -74,7 +76,7 @@ func (b *Bridge) translateNativePlan(native object) (object, error) {
 	if itemID == "" {
 		itemID = "fc_" + fingerprint(callID)
 	}
-	encoded, _ := json.Marshal(translated)
+	encoded, _ := json.Marshal(translated, json.Deterministic(true))
 	result := object{"type": "function_call", "id": itemID, "call_id": callID, "name": selected.Name, "arguments": string(encoded), "status": "completed"}
 	if selected.Namespace != "" {
 		result["namespace"] = selected.Namespace
@@ -235,7 +237,7 @@ func planSchemaLength(length int, schema object, minimum, maximum string) bool {
 		if value, exists := schema[key]; exists {
 			var limit int64
 			switch number := value.(type) {
-			case json.Number:
+			case protocol.JSONNumber:
 				parsed, err := number.Int64()
 				if err != nil {
 					return false

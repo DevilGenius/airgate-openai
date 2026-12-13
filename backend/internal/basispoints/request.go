@@ -2,16 +2,15 @@
 package basispoints
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
-	"io"
 	"sort"
 	"strings"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/reasoning"
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 const ResponsesURL = "https://bps.openai.com/basispoints/api/responses"
@@ -33,16 +32,7 @@ type Bridge struct {
 }
 
 func decode(raw []byte, target any) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if err := d.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return fmt.Errorf("expected one JSON value")
-	}
-	return nil
+	return json.Unmarshal(raw, target, protocol.PreserveNumbers())
 }
 
 func text(value any) string {
@@ -51,7 +41,7 @@ func text(value any) string {
 }
 
 func fingerprint(value any) string {
-	raw, _ := json.Marshal(value)
+	raw, _ := json.Marshal(value, json.Deterministic(true))
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
 }
@@ -212,6 +202,6 @@ func Prepare(raw []byte, scope string, replay *ReplayCache) ([]byte, *Bridge, er
 	if management, ok := source["context_management"].([]any); ok {
 		output["context_management"] = management
 	}
-	body, err := json.Marshal(output)
+	body, err := json.Marshal(output, json.Deterministic(true))
 	return body, b, err
 }

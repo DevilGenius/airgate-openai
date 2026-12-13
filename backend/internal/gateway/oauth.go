@@ -5,7 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -398,14 +399,14 @@ func (g *OpenAIGateway) ImportFromSessionJSON(ctx context.Context, raw, proxyURL
 
 // tokenResponse token 交换响应
 // 注意：上游失败时 error 字段可能是 string（"invalid_grant"）也可能是 object
-// （{code, message, ...}），因此用 json.RawMessage 兼容，再用 errorMessage() 提取文本。
+// （{code, message, ...}），因此用 jsontext.Value 兼容，再用 errorMessage() 提取文本。
 type tokenResponse struct {
-	IDToken      string          `json:"id_token"`
-	AccessToken  string          `json:"access_token"`
-	RefreshToken string          `json:"refresh_token"`
-	ExpiresIn    int             `json:"expires_in"`
-	Error        json.RawMessage `json:"error"`
-	Description  string          `json:"error_description"`
+	IDToken      string         `json:"id_token"`
+	AccessToken  string         `json:"access_token"`
+	RefreshToken string         `json:"refresh_token"`
+	ExpiresIn    int            `json:"expires_in"`
+	Error        jsontext.Value `json:"error"`
+	Description  string         `json:"error_description"`
 }
 
 // errorMessage 从 Error 字段中提取可读文本，兼容 string / {message} / {code} / 任意对象。

@@ -1,7 +1,7 @@
 package imgen
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -107,7 +107,7 @@ func (c *Client) downloadByJSONLink(path string) ([]byte, error) {
 	var dl struct {
 		DownloadURL string `json:"download_url"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&dl); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &dl); err != nil {
 		return nil, err
 	}
 	if dl.DownloadURL == "" {

@@ -4,7 +4,8 @@ package gateway
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 	"github.com/DevilGenius/airgate-sdk/sdkgo/requesttrace"
@@ -127,10 +130,10 @@ type ImageGenCallFailure struct {
 
 // ToolUseBlock 表示从 Responses 流中聚合出的工具调用块。
 type ToolUseBlock struct {
-	Type  string          `json:"type"`
-	ID    string          `json:"id"`
-	Name  *string         `json:"name,omitempty"`
-	Input json.RawMessage `json:"input,omitempty"`
+	Type  string         `json:"type"`
+	ID    string         `json:"id"`
+	Name  *string        `json:"name,omitzero"`
+	Input jsontext.Value `json:"input,omitzero"`
 }
 
 // WSEventHandler 事件回调接口，不同场景实现不同输出
@@ -704,30 +707,30 @@ func buildWebSearchToolUse(item map[string]any) *ToolUseBlock {
 	}
 }
 
-func normalizeToolUseInput(raw string) json.RawMessage {
+func normalizeToolUseInput(raw string) jsontext.Value {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return json.RawMessage(`{}`)
+		return jsontext.Value(`{}`)
 	}
-	if json.Valid([]byte(raw)) {
-		return json.RawMessage(raw)
+	if jsontext.Value(raw).IsValid() {
+		return jsontext.Value(raw)
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return json.RawMessage(`{}`)
+		return jsontext.Value(`{}`)
 	}
-	return json.RawMessage(encoded)
+	return jsontext.Value(encoded)
 }
 
-func marshalToolUseInput(value any) json.RawMessage {
+func marshalToolUseInput(value any) jsontext.Value {
 	if value == nil {
-		return json.RawMessage(`{}`)
+		return jsontext.Value(`{}`)
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil || len(encoded) == 0 {
-		return json.RawMessage(`{}`)
+		return jsontext.Value(`{}`)
 	}
-	return json.RawMessage(encoded)
+	return jsontext.Value(encoded)
 }
 
 func jsonString(value any) string {
@@ -1024,7 +1027,7 @@ func jsonInt(value any) int {
 		return v
 	case int64:
 		return int(v)
-	case json.Number:
+	case protocol.JSONNumber:
 		if n, err := v.Int64(); err == nil {
 			return int(n)
 		}

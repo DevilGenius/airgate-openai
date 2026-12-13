@@ -1,7 +1,8 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"sort"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
@@ -13,7 +14,7 @@ import (
 type completedResponseOutputItem struct {
 	index int64
 	id    string
-	raw   json.RawMessage
+	raw   jsontext.Value
 }
 
 // responsesOutputAccumulator retains complete output_item.done payloads. Codex
@@ -48,7 +49,7 @@ func (a *responsesOutputAccumulator) collect(data []byte) {
 	if !item.IsObject() {
 		return
 	}
-	entry := completedResponseOutputItem{index: -1, id: item.Get("id").String(), raw: json.RawMessage(item.Raw)}
+	entry := completedResponseOutputItem{index: -1, id: item.Get("id").String(), raw: jsontext.Value(item.Raw)}
 	if index := gjson.GetBytes(data, "output_index"); index.Type == gjson.Number && index.Int() >= 0 {
 		entry.index = index.Int()
 	}
@@ -91,10 +92,10 @@ func (a *responsesOutputAccumulator) complete(data []byte) []byte {
 		return data
 	}
 	snapshot := gjson.GetBytes(data, "response.output").Array()
-	output := make([]json.RawMessage, len(snapshot))
+	output := make([]jsontext.Value, len(snapshot))
 	byID := make(map[string]int, len(snapshot))
 	for index, item := range snapshot {
-		output[index] = json.RawMessage(item.Raw)
+		output[index] = jsontext.Value(item.Raw)
 		if id := item.Get("id").String(); id != "" {
 			byID[id] = index
 		}
@@ -130,7 +131,7 @@ func (a *responsesOutputAccumulator) complete(data []byte) []byte {
 		}
 		return missing[j].index < 0 || missing[i].index < missing[j].index
 	})
-	merged := make([]json.RawMessage, 0, len(output)+len(missing))
+	merged := make([]jsontext.Value, 0, len(output)+len(missing))
 	position := 0
 	for _, item := range missing {
 		for position < len(output) && (item.index < 0 || int64(len(merged)) < item.index) {
@@ -162,8 +163,8 @@ func (a *responsesOutputAccumulator) complete(data []byte) []byte {
 
 // The terminal snapshot wins for existing fields. Only restore missing fields
 // (or empty ciphertext) from the completed item; leave encrypted bytes opaque.
-func mergeCompletedResponseItem(snapshot, completed json.RawMessage) json.RawMessage {
-	var fields, source map[string]json.RawMessage
+func mergeCompletedResponseItem(snapshot, completed jsontext.Value) jsontext.Value {
+	var fields, source map[string]jsontext.Value
 	if json.Unmarshal(snapshot, &fields) != nil || fields == nil || json.Unmarshal(completed, &source) != nil {
 		return nil
 	}

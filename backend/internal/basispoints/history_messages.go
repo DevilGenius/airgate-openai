@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 )
 
@@ -33,7 +33,7 @@ func normalizeHistoryMessage(item object, index int) (object, error) {
 			metadata[key] = value
 		}
 	}
-	encoded, err := json.Marshal(metadata)
+	encoded, err := json.Marshal(metadata, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("basispoints message attribution cannot be serialized (path=input[%d])", index)
 	}

@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func testStructuredFormat() object {
 	return object{"type": "json_schema", "name": "answer", "strict": true, "schema": object{
-		"type": "object", "properties": object{"answer": object{"type": "integer", "enum": []any{json.Number("9007199254740993")}}},
+		"type": "object", "properties": object{"answer": object{"type": "integer", "enum": []any{protocol.JSONNumber("9007199254740993")}}},
 		"required": []any{"answer"}, "additionalProperties": false,
 	}}
 }
@@ -52,7 +54,7 @@ func structuredEvents(t *testing.T, bridge *Bridge, wire string) []object {
 		t.Fatal(err)
 	}
 	for i, event := range events {
-		if event["sequence_number"] != json.Number(strconv.Itoa(i)) {
+		if event["sequence_number"] != protocol.JSONNumber(strconv.Itoa(i)) {
 			t.Fatalf("non-contiguous event sequence: %v", events)
 		}
 	}
@@ -64,12 +66,12 @@ func TestStructuredOutputPreservesModelAndSchema(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			source := testStructuredSource(testStructuredFormat())
 			source["model"] = model
-			before, err := json.Marshal(source)
+			before, err := json.Marshal(source, json.Deterministic(true))
 			if err != nil {
 				t.Fatal(err)
 			}
 			body, bridge := mustPrepare(t, source, "account/key/thread", nil)
-			after, err := json.Marshal(source)
+			after, err := json.Marshal(source, json.Deterministic(true))
 			if err != nil {
 				t.Fatal(err)
 			}

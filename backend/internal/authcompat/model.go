@@ -21,7 +21,7 @@ type InputFile struct {
 // Platform 由调用方固定为 openai，因此不进入无依赖解析模型。
 type Account struct {
 	Name           string            `json:"name"`
-	Email          *string           `json:"email,omitempty"`
+	Email          *string           `json:"email,omitzero"`
 	Type           string            `json:"type"`
 	Credentials    map[string]string `json:"credentials"`
 	Priority       int               `json:"priority"`
@@ -32,7 +32,7 @@ type Account struct {
 // Issue 描述某个输入文件或账号未能完整导入的原因。
 type Issue struct {
 	File    string `json:"file"`
-	Index   int    `json:"index,omitempty"`
+	Index   int    `json:"index,omitzero"`
 	Level   string `json:"level"`
 	Message string `json:"message"`
 }

@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -95,7 +96,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 			return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid account proxy"), nil
 		}
 	}
-	var body map[string]json.RawMessage
+	var body map[string]jsontext.Value
 	if len(req.Input.Native.Body) > 16<<20 || json.Unmarshal(req.Input.Native.Body, &body) != nil || body == nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid native request"), nil
 	}
@@ -118,9 +119,9 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		return executionFailure(execution.NotSent, execution.Authentication, "OAuth credentials unavailable"), nil
 	}
 	body["model"], _ = json.Marshal(req.Model)
-	body["store"] = json.RawMessage(`false`)
+	body["store"] = jsontext.Value(`false`)
 	if _, ok := body["instructions"]; !ok {
-		body["instructions"] = json.RawMessage(`""`)
+		body["instructions"] = jsontext.Value(`""`)
 	}
 	base := upstream.String()
 	if upstream.Scheme == "https" || upstream.Scheme == "http" {
@@ -146,7 +147,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	var timing execution.Timing
 	timing.Dialed(start)
 	defer func() { _ = conn.Close() }()
-	body["type"] = json.RawMessage(`"response.create"`)
+	body["type"] = jsontext.Value(`"response.create"`)
 	delete(body, "stream")
 	if err := conn.SetWriteDeadline(minNativeDeadline(req.Deadline, 30*time.Second)); err != nil {
 		return executionFailure(execution.NotSent, execution.Transient, "WebSocket deadline failed"), err
@@ -206,9 +207,8 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 			return result, err
 		}
 		var event struct {
-			Type     string              `json:"type"`
-			Response json.RawMessage     `json:"response"`
-			Error    oauthParameterError `json:"error"`
+			responseEvent
+			Error oauthParameterError `json:"error"`
 		}
 		if err := json.Unmarshal(data, &event); err != nil {
 			return result, err
@@ -216,7 +216,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
-		limitReached := event.Type == "response.incomplete" && outputLimitReached(event.Response)
+		limitReached := event.outputLimitReached()
 		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
 			cacheNativeSafetyRejection(ctx, data)
 			if !started && nativeContextRejected(data) {
@@ -237,8 +237,8 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		}
 		started = true
 		terminal := event.Type == "response.completed" || event.Type == "response.done" || limitReached
-		if terminal || len(event.Response) > 0 || bytes.Contains(data, []byte(`"service_tier"`)) {
-			usage, err := meter.observe(data, "responses")
+		if terminal || event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
+			usage, err := meter.measure(event.usageEnvelope, "responses")
 			if err != nil {
 				return result, err
 			}
@@ -286,7 +286,7 @@ func nativeOAuthEndpoint(base string) (*url.URL, error) {
 	return u, nil
 }
 
-func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) error {
+func normalizeNativeOAuthBody(body map[string]jsontext.Value, endpoint string) error {
 	key, _, err := generation.OutputLimit(body)
 	if err != nil {
 		return err
@@ -317,11 +317,11 @@ func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) 
 	return nil
 }
 
-func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Request, sink execution.Sink, stream bool, credentials map[string]string, endpoint string, body map[string]json.RawMessage) (execution.Result, error) {
+func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Request, sink execution.Sink, stream bool, credentials map[string]string, endpoint string, body map[string]jsontext.Value) (execution.Result, error) {
 	if req.Account.ProxyURL != "" && g.transportPool == nil {
 		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable"), nil
 	}
-	body["stream"] = json.RawMessage(`true`)
+	body["stream"] = jsontext.Value(`true`)
 	delete(body, "type")
 	data, err := json.Marshal(body)
 	if err != nil {

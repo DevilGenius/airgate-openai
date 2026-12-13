@@ -37,7 +37,7 @@ func parseExplicitUpstreamErrorDepth(payload []byte, depth int) (explicitUpstrea
 				Param:        strings.TrimSpace(node.Get("param").String()),
 			}, true
 		}
-		if nested := strings.TrimSpace(message); strings.HasPrefix(nested, "{") && gjson.Valid(nested) {
+		if nested := strings.TrimSpace(message); strings.HasPrefix(nested, "{") {
 			if parsed, ok := parseExplicitUpstreamErrorDepth([]byte(nested), depth+1); ok {
 				return parsed, true
 			}

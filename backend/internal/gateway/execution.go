@@ -3,11 +3,13 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,16 +45,26 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 	}, nil
 }
 
-// A Responses length stop is a metered terminal response, not a failure
-// that permits replay. Other incomplete reasons remain errors.
-func outputLimitReached(response []byte) bool {
-	var state struct {
-		Details struct {
-			Reason string `json:"reason"`
-		} `json:"incomplete_details"`
-		Error json.RawMessage `json:"error"`
+type responseStop struct {
+	Details jsontext.Value `json:"incomplete_details"`
+	Error   jsontext.Value `json:"error"`
+}
+
+// A length stop is a metered terminal response, not permission to replay.
+func (s responseStop) outputLimitReached() bool {
+	var details struct {
+		Reason string `json:"reason"`
 	}
-	return json.Unmarshal(response, &state) == nil && state.Details.Reason == "max_output_tokens" && (len(state.Error) == 0 || string(state.Error) == "null")
+	return (len(s.Error) == 0 || string(s.Error) == "null") && json.Unmarshal(s.Details, &details) == nil && details.Reason == "max_output_tokens"
+}
+
+type responseEvent struct {
+	usageEnvelope
+	Type string `json:"type"`
+}
+
+func (e responseEvent) outputLimitReached() bool {
+	return e.Type == "response.incomplete" && e.Response != nil && e.Response.outputLimitReached()
 }
 
 func executionFailure(evidence execution.Evidence, class execution.FailureClass, message string) execution.Result {
@@ -81,7 +93,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if len(req.Input.Native.Body) > 16<<20 {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "request exceeds limit"), nil
 	}
-	var body map[string]json.RawMessage
+	var body map[string]jsontext.Value
 	if err := json.Unmarshal(req.Input.Native.Body, &body); err != nil || body == nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "request must be a JSON object"), nil
 	}
@@ -203,21 +215,20 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			}
 			return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}})
 		}
-		result.Usage, err = nativeAPIUsage(data, req.Protocol)
-		if err != nil {
-			return result, err
-		}
-		if !json.Valid(data) {
-			return result, errors.New("invalid upstream JSON")
-		}
 		var state struct {
-			Status string          `json:"status"`
-			Error  json.RawMessage `json:"error"`
+			usageEnvelope
+			responseStop
+			Status string `json:"status"`
 		}
 		if err := json.Unmarshal(data, &state); err != nil {
 			return result, err
 		}
-		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !outputLimitReached(data) {
+		var meter apiMeter
+		result.Usage, err = meter.measure(state.usageEnvelope, req.Protocol)
+		if err != nil {
+			return result, err
+		}
+		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !state.outputLimitReached() {
 			cacheNativeSafetyRejection(ctx, data)
 			if result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing), nil
@@ -254,7 +265,11 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			if req.Protocol == "chat" && result.Timing.FirstTokenMs == 0 {
 				result.Timing.Observe(start, isChatCompletionsOutput(payload))
 			}
-			usage, err := meter.observe(payload, req.Protocol)
+			var event responseEvent
+			if err := json.Unmarshal(payload, &event); err != nil {
+				return result, err
+			}
+			usage, err := meter.measure(event.usageEnvelope, req.Protocol)
 			if err != nil {
 				return result, err
 			}
@@ -262,22 +277,15 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 				result.Usage = usage
 			}
 			if req.Protocol == "responses" {
-				var kind struct {
-					Type     string          `json:"type"`
-					Response json.RawMessage `json:"response"`
+				if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
+					result.Timing.Observe(start, isResponseOutputEvent(event.Type, payload))
 				}
-				if err := json.Unmarshal(payload, &kind); err != nil {
-					return result, err
-				}
-				if kind.Type != "" && kind.Type != "ping" && result.Timing.FirstTokenMs == 0 {
-					result.Timing.Observe(start, isResponseOutputEvent(kind.Type, payload))
-				}
-				limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
-				if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {
+				limitReached := event.outputLimitReached()
+				if event.Type == "response.failed" || event.Type == "error" || event.Type == "response.incomplete" && !limitReached {
 					cacheNativeSafetyRejection(ctx, payload)
 					return result, errors.New("upstream generation failed")
 				}
-				terminal = kind.Type == "response.completed" || limitReached
+				terminal = event.Type == "response.completed" || limitReached
 			}
 		}
 		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
@@ -290,7 +298,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 }
 
-func validateNativeTokenRequest(body map[string]json.RawMessage) error {
+func validateNativeTokenRequest(body map[string]jsontext.Value) error {
 	for _, key := range []string{"audio", "modalities", "background"} {
 		if _, ok := body[key]; ok {
 			return errors.New("operation requires a dedicated media/background executor")
@@ -311,11 +319,12 @@ func validateNativeTokenRequest(body map[string]json.RawMessage) error {
 	}
 	// Only inspect content-bearing fields, not user-defined JSON tool schemas.
 	for _, key := range []string{"messages", "input"} {
-		if body[key] == nil {
+		raw := body[key]
+		if !mayContainMedia(raw) {
 			continue
 		}
 		var value any
-		if err := json.Unmarshal(body[key], &value); err != nil {
+		if err := json.Unmarshal(raw, &value); err != nil {
 			return err
 		}
 		if nativeHasMedia(value) {
@@ -323,6 +332,25 @@ func validateNativeTokenRequest(body map[string]json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+var nativeMediaTypes = []string{"image_url", "input_image", "input_audio", "input_file", "video", "input_video"}
+
+// The enclosing object was already validated by json.Unmarshal. Avoid building
+// a second tree for text-only histories. Escaped names require a decoded check.
+func mayContainMedia(raw jsontext.Value) bool {
+	if len(raw) == 0 || raw[0] == '"' {
+		return false
+	}
+	if bytes.Contains(raw, []byte(`\u`)) {
+		return true
+	}
+	for _, kind := range nativeMediaTypes {
+		if bytes.Contains(raw, []byte(kind)) {
+			return true
+		}
+	}
+	return false
 }
 
 func nativeHasMedia(value any) bool {
@@ -334,7 +362,7 @@ func nativeHasMedia(value any) bool {
 			}
 		}
 	case map[string]any:
-		if kind, _ := v["type"].(string); kind == "image_url" || kind == "input_image" || kind == "input_audio" || kind == "input_file" || kind == "video" || kind == "input_video" {
+		if kind, _ := v["type"].(string); slices.Contains(nativeMediaTypes, kind) {
 			return true
 		}
 		for _, key := range []string{"content", "input", "output"} {

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -10,6 +9,8 @@ import (
 	"testing"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 type testTaskHandler struct {
@@ -255,7 +256,7 @@ func TestTaskRunnerHelpers(t *testing.T) {
 	if got := stringIDFromAny(float64(42)); got != "42" {
 		t.Fatalf("stringIDFromAny float = %q", got)
 	}
-	if got := stringIDFromAny(json.Number("77")); got != "77" {
+	if got := stringIDFromAny(protocol.JSONNumber("77")); got != "77" {
 		t.Fatalf("stringIDFromAny json.Number = %q", got)
 	}
 	if got := stringIDFromAny(float64(1.5)); got != "" {

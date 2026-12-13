@@ -2,10 +2,12 @@ package basispoints
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func functionTransportTestTool(name, field string) object {
@@ -47,14 +49,14 @@ func TestFunctionTransportPreservesCompleteArguments(t *testing.T) {
 			source["tools"] = []any{functionTransportTestTool(name, field)}
 			_, b := mustPrepare(t, source, "scope", nil)
 			for _, code := range []string{"", "@'\r\nquotes \"中文\" literal $value C:\\fixture\r\n'@ | Write-Output\r\n", `const p = /\d+\s/; text("literal \n");`, `{"name":"another_tool","arguments":{}}`, strings.Repeat("\tprint(\"nested quote\");\n", 500)} {
-				args := object{field: code, "workdir": "C:\\fixture path\\中文", "login": false, "tty": false, "yield_time_ms": json.Number("0"), "timeout_ms": json.Number("0"), "title": "", "max_output_tokens": json.Number("1234"), "prefix_rule": []any{"Write-Output"}, "sandbox_permissions": "use_default", "justification": "Fixture only", "options": object{"enabled": false, "nullable": nil, "items": []any{"", json.Number("9007199254740993"), object{"x": "a\tb"}}}}
+				args := object{field: code, "workdir": "C:\\fixture path\\中文", "login": false, "tty": false, "yield_time_ms": protocol.JSONNumber("0"), "timeout_ms": protocol.JSONNumber("0"), "title": "", "max_output_tokens": protocol.JSONNumber("1234"), "prefix_rule": []any{"Write-Output"}, "sandbox_permissions": "use_default", "justification": "Fixture only", "options": object{"enabled": false, "nullable": nil, "items": []any{"", protocol.JSONNumber("9007199254740993"), object{"x": "a\tb"}}}}
 				for _, description := range []string{"Measure coordinator reads while candidate inventory scan advances.", "", "{not JSON", `{"cmd":"must not override the payload","extra":true}`} {
 					native := functionTransportTestNative(t, name, args)
 					outer := transportArguments(native)
 					outer["summary"], outer["extended_summary"] = description, description
 					raw, _ := json.Marshal(outer)
 					native["arguments"] = string(raw)
-					before, _ := json.Marshal(native)
+					before, _ := json.Marshal(native, json.Deterministic(true))
 					call, err := b.translateCall(native)
 					if err != nil {
 						t.Fatal(err)
@@ -62,7 +64,7 @@ func TestFunctionTransportPreservesCompleteArguments(t *testing.T) {
 					if !reflect.DeepEqual(functionTransportTestArguments(t, call), args) {
 						t.Fatal("arguments were dropped, coerced, or changed by a description")
 					}
-					after, _ := json.Marshal(native)
+					after, _ := json.Marshal(native, json.Deterministic(true))
 					if !bytes.Equal(before, after) {
 						t.Fatal("native input was mutated")
 					}
@@ -118,7 +120,7 @@ func TestFunctionTransportHistoryAndCatalogUseCompleteEnvelope(t *testing.T) {
 			t.Fatal("retired split transport still advertised")
 		}
 	}
-	args := object{"cmd": "Write-Output \"literal\"\r\n", "workdir": "C:\\fixture", "login": false, "yield_time_ms": json.Number("0")}
+	args := object{"cmd": "Write-Output \"literal\"\r\n", "workdir": "C:\\fixture", "login": false, "yield_time_ms": protocol.JSONNumber("0")}
 	native := functionTransportTestNative(t, "client.exec_command", args)
 	call, err := b.translateCall(native)
 	if err != nil {

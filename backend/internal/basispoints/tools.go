@@ -2,7 +2,7 @@ package basispoints
 
 import (
 	"container/list"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"sync"
@@ -76,7 +76,7 @@ func (c *ReplayCache) put(scope, id string, item object, clientCall ...object) {
 	if c == nil || id == "" {
 		return
 	}
-	raw, err := json.Marshal(item)
+	raw, err := json.Marshal(item, json.Deterministic(true))
 	var signature string
 	if err == nil && len(raw) <= replayCacheEntryBytes && len(clientCall) == 1 {
 		signature = historyCallFingerprint(clientCall[0])
@@ -112,6 +112,19 @@ func (c *ReplayCache) get(scope, id string) object {
 // A complete client call is stronger evidence than a reused call ID. Matching
 // ignores wire-only item IDs/status and JSON object order, but retains the tool
 // kind, namespace, argument values and exact custom input.
+func argumentObject(value any) (object, error) {
+	if raw, ok := value.(string); ok {
+		// Decode into a fresh value, not the interface holding the encoded string.
+		var parsed any
+		if err := decode([]byte(raw), &parsed); err != nil {
+			return nil, err
+		}
+		value = parsed
+	}
+	args, _ := value.(object)
+	return args, nil
+}
+
 func historyCallFingerprint(item object) string {
 	kind, id, name := text(item["type"]), text(item["call_id"]), text(item["name"])
 	if id == "" || name == "" || strings.TrimSpace(id) != id || strings.TrimSpace(name) != name {
@@ -128,13 +141,8 @@ func historyCallFingerprint(item object) string {
 	canonical := object{"type": kind, "call_id": id, "name": name, "namespace": namespace}
 	switch kind {
 	case "function_call":
-		arguments := item["arguments"]
-		if raw, ok := arguments.(string); ok {
-			if decode([]byte(raw), &arguments) != nil {
-				return ""
-			}
-		}
-		if args, ok := arguments.(object); !ok || args == nil {
+		arguments, err := argumentObject(item["arguments"])
+		if err != nil || arguments == nil {
 			return ""
 		}
 		canonical["arguments"] = arguments
@@ -297,13 +305,11 @@ func (b *Bridge) rebuildNativeHistoryCall(item object) (object, error) {
 	envelope := object{"name": name}
 	switch text(item["type"]) {
 	case "function_call":
-		arguments := item["arguments"]
-		if encoded, ok := arguments.(string); ok {
-			if decode([]byte(encoded), &arguments) != nil {
-				return nil, fmt.Errorf("basispoints history function arguments must contain one valid JSON object")
-			}
+		arguments, err := argumentObject(item["arguments"])
+		if err != nil {
+			return nil, fmt.Errorf("basispoints history function arguments must contain one valid JSON object")
 		}
-		if args, ok := arguments.(object); !ok || args == nil {
+		if arguments == nil {
 			return nil, fmt.Errorf("basispoints history function arguments must be a JSON object")
 		}
 		envelope["arguments"] = arguments
@@ -330,13 +336,13 @@ func (b *Bridge) rebuildNativeHistoryCall(item object) (object, error) {
 			return nil, err
 		}
 	} else {
-		code, err := json.Marshal(envelope)
+		code, err := json.Marshal(envelope, json.Deterministic(true))
 		if err != nil {
 			return nil, fmt.Errorf("basispoints history tool arguments cannot be serialized")
 		}
 		outer["code"] = string(code)
 	}
-	arguments, err := json.Marshal(outer)
+	arguments, err := json.Marshal(outer, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("basispoints history transport cannot be serialized")
 	}
@@ -570,16 +576,15 @@ func (b *Bridge) finishClientToolCall(native object, info tool, envelope object)
 		result["id"] = "ctc_" + fingerprint(id)
 		result["input"] = input
 	} else {
-		args, err := envelopeArguments(envelope)
+		value, err := envelopeArguments(envelope)
 		if err != nil {
 			return nil, err
 		}
-		if raw, ok := args.(string); ok {
-			if decode([]byte(raw), &args) != nil {
-				return nil, fmt.Errorf("basispoints function arguments are invalid JSON")
-			}
+		args, err := argumentObject(value)
+		if err != nil {
+			return nil, fmt.Errorf("basispoints function arguments are invalid JSON")
 		}
-		if parsed, ok := args.(object); !ok || parsed == nil {
+		if args == nil {
 			return nil, fmt.Errorf("basispoints function arguments must be an object")
 		}
 		if info.Schema != nil {
@@ -591,7 +596,7 @@ func (b *Bridge) finishClientToolCall(native object, info tool, envelope object)
 		if info.Schema != nil && info.Schema.Validate(args) != nil {
 			return nil, toolArgumentsSchemaError{}
 		}
-		encoded, _ := json.Marshal(args)
+		encoded, _ := json.Marshal(args, json.Deterministic(true))
 		result["arguments"] = string(encoded)
 		// The relay envelope contains plaintext, even when a catalog parameter
 		// declares encrypted:true. Codex collaboration tools distinguish an

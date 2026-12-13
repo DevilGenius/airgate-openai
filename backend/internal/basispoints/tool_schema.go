@@ -1,12 +1,14 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 // Compile once per request, preserve json.Number, and never resolve external
@@ -47,7 +49,7 @@ func validateToolNumberBudget(value any) error {
 			return fmt.Errorf("basispoints tool schema or arguments exceed the nesting limit")
 		}
 		switch v := value.(type) {
-		case json.Number:
+		case protocol.JSONNumber:
 			raw := v.String()
 			if len(raw) > 4096 {
 				return fmt.Errorf("basispoints tool number exceeds the precision limit")

@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"strings"
 	"testing"
@@ -40,6 +41,17 @@ func extractSSEDataLines(raw string) []string {
 		out = append(out, payload)
 	}
 	return out
+}
+
+func BenchmarkChatCompletionDelta(b *testing.B) {
+	writer := newChatCompletionsStreamWriter(nil, "gpt-test", 0, "", false, time.Now())
+	delta := map[string]any{"content": "Hello，世界！"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(writer.makeDeltaChunk(delta)) == 0 {
+			b.Fatal("missing chunk")
+		}
+	}
 }
 
 func TestChatCompletionsStreamWriter_TextOnly(t *testing.T) {
@@ -392,7 +404,7 @@ func TestBuildNonStreamResponses_PatchesEmptyOutputFromFunctionCalls(t *testing.
 			Type:  "tool_use",
 			ID:    "call_weather",
 			Name:  &name,
-			Input: json.RawMessage(`{"date":"2026-07-20","location":"北京"}`),
+			Input: jsontext.Value(`{"date":"2026-07-20","location":"北京"}`),
 		}},
 	}
 

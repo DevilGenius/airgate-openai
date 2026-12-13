@@ -3,7 +3,7 @@ package imgen
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -34,7 +34,7 @@ func (c *Client) streamStatus(conversationID string) (isActive bool, err error) 
 		IsActive bool   `json:"is_active"`
 		Status   string `json:"status"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &out); err != nil {
 		return false, err
 	}
 	if out.IsActive {

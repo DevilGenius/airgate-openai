@@ -8,7 +8,7 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -478,7 +478,7 @@ func (g *OpenAIGateway) registerAgentIdentityTask(ctx context.Context, account *
 		return "", &agentIdentityTaskRegistrationHTTPError{StatusCode: resp.StatusCode}
 	}
 	var result agentIdentityTaskRegistrationResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result); err != nil {
+	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 64*1024), &result); err != nil {
 		return "", fmt.Errorf("%w: %v", errAgentIdentityTaskRegistrationResponseInvalid, err)
 	}
 	if taskID := strings.TrimSpace(result.TaskID); taskID != "" {

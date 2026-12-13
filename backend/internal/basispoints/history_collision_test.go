@@ -1,9 +1,11 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func historyCollisionEnvelope(t *testing.T, native object) object {
@@ -23,7 +25,7 @@ func TestCompleteHistoryCallIDsCannotSubstituteAnotherConversationsArguments(t *
 	cache := new(ReplayCache)
 	for _, path := range []string{"conversation-A", "conversation-B", "conversation-A"} {
 		source := testSource()
-		arguments, _ := json.Marshal(object{"path": path, "exact": json.Number("9007199254740993")})
+		arguments, _ := json.Marshal(object{"path": path, "exact": protocol.JSONNumber("9007199254740993")})
 		source["input"] = []any{
 			message("user", path),
 			object{"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": string(arguments)},
@@ -33,7 +35,7 @@ func TestCompleteHistoryCallIDsCannotSubstituteAnotherConversationsArguments(t *
 		items := mustTestValue[[]any](t, body["input"])
 		envelope := historyCollisionEnvelope(t, mustTestValue[object](t, items[len(items)-2]))
 		args := mustTestValue[object](t, envelope["arguments"])
-		if args["path"] != path || args["exact"] != json.Number("9007199254740993") {
+		if args["path"] != path || args["exact"] != protocol.JSONNumber("9007199254740993") {
 			t.Fatalf("reused historical call ID substituted another request's arguments: %+v", args)
 		}
 		if mustTestValue[object](t, items[len(items)-1])["output"] != path+" result" {
@@ -47,7 +49,7 @@ func TestReplayMatchesSemanticClientCallAndPreservesExactNativeItem(t *testing.T
 	source := testSource()
 	source["tools"] = []any{object{"type": "namespace", "name": "files", "tools": []any{object{"type": "function", "name": "read"}}}}
 	_, bridge := mustPrepare(t, source, "scope", cache)
-	native := nativeCall(object{"name": "files.read", "arguments": object{"n": json.Number("9007199254740993"), "nested": object{"a": json.Number("1"), "b": json.Number("2")}}})
+	native := nativeCall(object{"name": "files.read", "arguments": object{"n": protocol.JSONNumber("9007199254740993"), "nested": object{"a": protocol.JSONNumber("1"), "b": protocol.JSONNumber("2")}}})
 	native["provider_extension"] = object{"must": "survive"}
 	call, err := bridge.translateCall(native)
 	if err != nil {

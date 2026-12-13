@@ -1,7 +1,6 @@
 package basispoints
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func TestReplayCacheIdleExpiryAndLRURefresh(t *testing.T) {
@@ -109,7 +110,7 @@ func TestReplayCacheConcurrentSnapshotsPreserveNumbers(t *testing.T) {
 		wg.Go(func() {
 			scope := fmt.Sprint(worker)
 			for iteration := range 32 {
-				number := json.Number("9007199254740993")
+				number := protocol.JSONNumber("9007199254740993")
 				nested := object{"sequence": number}
 				cache.put(scope, "call", object{"metadata": nested})
 				nested["sequence"] = "caller mutation"

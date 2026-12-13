@@ -2,11 +2,13 @@ package basispoints
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 type unknownClientToolError struct{}
@@ -164,7 +166,7 @@ func mergeUsage(first, second object) object {
 			if okA && a.Sign() >= 0 {
 				n.Add(a, n)
 			}
-			result[key] = json.Number(n.String())
+			result[key] = protocol.JSONNumber(n.String())
 		}
 	}
 	return result
@@ -222,7 +224,7 @@ func maxReportedUsage(first, second object) object {
 		}
 		old, exists := new(big.Int).SetString(fmt.Sprint(result[key]), 10)
 		if !exists || n.Cmp(old) > 0 {
-			result[key] = json.Number(n.String())
+			result[key] = protocol.JSONNumber(n.String())
 		}
 	}
 	return result

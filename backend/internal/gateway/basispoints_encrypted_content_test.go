@@ -3,7 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,7 +36,7 @@ func TestBasispointsEncryptedAgentMessageReachesUpstreamWithoutFallback(t *testi
 						t.Error("unexpected native OAuth fallback")
 					}
 					var wire map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+					if err := json.UnmarshalRead(r.Body, &wire); err != nil {
 						t.Error(err)
 						w.WriteHeader(500)
 						return

@@ -3,11 +3,13 @@ package basispoints
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func TestOptionalFunctionFieldsKeepJSONEnvelopeAndAbsentValues(t *testing.T) {
@@ -75,7 +77,7 @@ func TestPreparedRequestFunctionBatchUsesCatalogReferences(t *testing.T) {
 			case "response.output_item.done":
 				call := event["item"].(object)
 				args := functionTransportTestArguments(t, call)
-				if emitted >= len(commands) || args["cmd"] != commands[emitted] || args["description"] != "Inspect fixture" || args["yield_time_ms"] != json.Number("10000") || call["name"] != "exec_command" {
+				if emitted >= len(commands) || args["cmd"] != commands[emitted] || args["description"] != "Inspect fixture" || args["yield_time_ms"] != protocol.JSONNumber("10000") || call["name"] != "exec_command" {
 					t.Fatal("command batch changed")
 				}
 				emitted++
@@ -107,7 +109,7 @@ func TestRawTransportIgnoresSummaryAndPreservesPayload(t *testing.T) {
 		for _, summary := range []any{nil, 42, "Read current status", "codex2api.custom/wrong_target", "codex2api.function_cmd/missing"} {
 			for _, code := range []string{"", "  exact raw input \r\n\t", `{"name":"another_tool","arguments":{}}`, "```json\n{\"tool\":\"different\"}\n```", strings.Repeat("+\t中文 \"nested\" C:\\fixture\r\n", 400)} {
 				args := object{"summary": summary, "references": []any{name}, "code": code, "extended_summary": `{"description":"inspect"}`}
-				before, _ := json.Marshal(args)
+				before, _ := json.Marshal(args, json.Deterministic(true))
 				var wire object
 				if err := decode(before, &wire); err != nil {
 					t.Fatal(err)
@@ -117,7 +119,7 @@ func TestRawTransportIgnoresSummaryAndPreservesPayload(t *testing.T) {
 					t.Fatalf("summary affected catalog routing: %v", err)
 				}
 				value := envelope["input"]
-				after, _ := json.Marshal(wire)
+				after, _ := json.Marshal(wire, json.Deterministic(true))
 				if value != code || string(before) != string(after) {
 					t.Fatal("raw payload or native arguments changed")
 				}

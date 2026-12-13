@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"image"
 	"image/png"
@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 const (
@@ -484,7 +486,7 @@ func intFromInput(input map[string]any, key string) (int64, bool) {
 		return n, true
 	case int:
 		return int64(n), true
-	case json.Number:
+	case protocol.JSONNumber:
 		i, err := n.Int64()
 		return i, err == nil
 	}

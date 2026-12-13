@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 type stringerValue string
@@ -87,7 +88,7 @@ func TestHostTaskFromPayload(t *testing.T) {
 		"plugin_id":      PluginID,
 		"type":           "image.generate",
 		"status":         "completed",
-		"user_id":        json.Number("99"),
+		"user_id":        protocol.JSONNumber("99"),
 		"input":          map[string]any{"prompt": "hi"},
 		"output":         struct{ URL string }{URL: "https://example.test/image.png"},
 		"execution":      map[string]any{"upstream": "u1"},
@@ -139,7 +140,7 @@ func TestScalarPayloadHelpers(t *testing.T) {
 	if got := int64FromAny("42"); got != 42 {
 		t.Fatalf("int64FromAny string = %d", got)
 	}
-	if got := int64FromAny(json.Number("43")); got != 43 {
+	if got := int64FromAny(protocol.JSONNumber("43")); got != 43 {
 		t.Fatalf("int64FromAny json.Number = %d", got)
 	}
 	if got := intFromAny(float64(44)); got != 44 {

@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,7 +23,7 @@ func TestEnrichModelsResponse_AddsContextMetadata(t *testing.T) {
 	var payload struct {
 		Data []map[string]any `json:"data"`
 	}
-	if err := json.NewDecoder(out.Body).Decode(&payload); err != nil {
+	if err := json.UnmarshalRead(out.Body, &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
 	if len(payload.Data) != 2 {

@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"testing"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
@@ -12,9 +12,9 @@ func TestCognitionPolicyEndpoint(t *testing.T) {
 	g := &OpenAIGateway{config: cognitionConfig{enabled: true, prompt: "question", pattern: "^42$"}}
 	status, _, body, err := g.HandleRequest(context.Background(), "GET", "accounts/cognition-test-policy", "", nil, nil)
 	var policy struct {
-		Enabled bool
-		Prompt  string
-		Regexp  string
+		Enabled bool   `json:"enabled"`
+		Prompt  string `json:"prompt"`
+		Regexp  string `json:"regexp"`
 	}
 	if err != nil || status != 200 || json.Unmarshal(body, &policy) != nil || !policy.Enabled || policy.Prompt != "question" || policy.Regexp != "^42$" {
 		t.Fatalf("policy=%s status=%d err=%v", body, status, err)

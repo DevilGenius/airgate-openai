@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
@@ -161,7 +161,7 @@ func TestHistoryAgentStringContentAndMetadata(t *testing.T) {
 	items := mustTestValue[[]any](t, prepared["input"])
 	got := mustTestValue[object](t, items[len(items)-1])
 	parts := mustTestValue[[]any](t, got["content"])
-	encoded, err := json.Marshal(metadata)
+	encoded, err := json.Marshal(metadata, json.Deterministic(true))
 	if err != nil {
 		t.Fatal(err)
 	}

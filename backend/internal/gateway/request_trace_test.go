@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,7 +59,7 @@ func TestNativeOAuthRequestTraceAtWebSocketBoundary(t *testing.T) {
 				defer func() { _ = conn.Close() }()
 				body := map[string]any{"type": "response.create", "model": "gpt-test", "input": strings.Repeat("complete oauth history ", 4096)}
 				raw, _ := json.Marshal(body)
-				if err := writeWebSocketJSON(conn, json.RawMessage(raw)); err != nil {
+				if err := writeWebSocketJSON(conn, jsontext.Value(raw)); err != nil {
 					t.Fatal(err)
 				}
 				result := ReceiveWSResponse(ctx, conn, nil)

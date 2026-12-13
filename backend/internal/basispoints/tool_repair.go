@@ -2,11 +2,13 @@ package basispoints
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 const maxToolRepairs = 2
@@ -185,7 +187,7 @@ func (b *Bridge) restoreToolOperations(original, corrected []object) ([]object, 
 			boundArgs[key] = value
 		}
 		boundArgs["code"] = code
-		encoded, err := json.Marshal(boundArgs)
+		encoded, err := json.Marshal(boundArgs, json.Deterministic(true))
 		if err != nil {
 			return nil, fmt.Errorf("basispoints cannot bind the original tool payload: %w", err)
 		}
@@ -287,7 +289,7 @@ func addRepairUsage(total object, value any) object {
 		var n int64
 		var err error
 		switch v := v.(type) {
-		case json.Number:
+		case protocol.JSONNumber:
 			n, err = v.Int64()
 		case int:
 			n = int64(v)

@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
+	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
@@ -33,7 +35,7 @@ func TestNativeExecutionUsesMappedModelAndReportsOnlyUsage(t *testing.T) {
 			t.Error("wrong native request", r.URL.Path)
 		}
 		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "mapped" {
+		if err := json.UnmarshalRead(r.Body, &body); err != nil || body["model"] != "mapped" {
 			t.Error("mapping was not applied", body)
 		}
 		_, _ = io.WriteString(w, `{"model":"mapped","service_tier":"priority","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":5}}}`)
@@ -132,8 +134,8 @@ func TestNativeResponsesLengthStopIsMetered(t *testing.T) {
 	const response = `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"service_tier":"default","output":[],"usage":{"input_tokens":2,"output_tokens":32,"input_tokens_details":{"cached_tokens":0}}}`
 	for _, stream := range []bool{false, true} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body map[string]json.RawMessage
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || string(body["max_output_tokens"]) != "32" {
+			var body map[string]jsontext.Value
+			if err := json.UnmarshalRead(r.Body, &body); err != nil || string(body["max_output_tokens"]) != "32" {
 				t.Error("lost output limit", err)
 			}
 			if stream {
@@ -153,9 +155,23 @@ func TestNativeResponsesLengthStopIsMetered(t *testing.T) {
 			t.Fatal(result, err, sink.String())
 		}
 	}
-	if outputLimitReached([]byte(`{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}`)) {
+	var stop responseStop
+	if err := json.Unmarshal([]byte(`{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}`), &stop); err != nil || stop.outputLimitReached() {
 		t.Fatal("treated a different interruption as a length stop")
 	}
+}
+
+func nativeAPIUsage(data []byte, iface protocol.ID) (*metering.Measurement, error) {
+	var meter apiMeter
+	return meter.observe(data, iface)
+}
+
+func (meter *apiMeter) observe(data []byte, iface protocol.ID) (*metering.Measurement, error) {
+	var event responseEvent
+	if err := json.Unmarshal(data, &event); err != nil {
+		return nil, err
+	}
+	return meter.measure(event.usageEnvelope, iface)
 }
 
 func TestNativeCompatibleUsageWithoutTierPreservesMeteredTokens(t *testing.T) {
@@ -195,6 +211,18 @@ func TestNativeUsageCumulativeFramesPreserveTierAndKnownBuckets(t *testing.T) {
 	m, err = nativeAPIUsage([]byte(`{"response":{"usage":{"input_tokens":19,"input_tokens_details":{"cached_tokens":7}}}}`), "responses")
 	if err != nil || m.Complete || m.Items[0].Dimensions["input"] != "12" || m.Items[0].Dimensions["output"] != "" {
 		t.Fatal(m, err)
+	}
+}
+
+func TestNativeUsageEnvelopePrecedence(t *testing.T) {
+	usage, err := nativeAPIUsage([]byte(`{"service_tier":"default","usage":{"input_tokens":999},"response":{"service_tier":"priority","usage":{"input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":2}}}}`), "responses")
+	if err != nil || usage == nil || !usage.Complete || usage.Items[0].Attributes["service_tier"] != "priority" || usage.Items[0].Dimensions["input"] != "10" {
+		t.Fatal(usage, err)
+	}
+	for _, raw := range []string{`{"response":{"response":{}}}`, `{"usage":{},"usage":{}}`, `{"response":{"usage":{}}} {}`} {
+		if _, err := nativeAPIUsage([]byte(raw), "responses"); err == nil {
+			t.Fatalf("invalid metering envelope accepted: %s", raw)
+		}
 	}
 }
 

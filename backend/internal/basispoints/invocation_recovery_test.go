@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"reflect"
 	"strings"
@@ -48,7 +48,7 @@ func TestSingleCatalogInvocationPreservesArgumentsAndReplay(t *testing.T) {
 
 func TestSingleCatalogInvocationPreservesLiteralInput(t *testing.T) {
 	input := "text(\"quoted\");\n literal \\n and 中文"
-	encoded, err := json.Marshal(input)
+	encoded, err := json.Marshal(input, json.Deterministic(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestCustomInvocationRoundTripUsesExactLiteral(t *testing.T) {
 	source := testSource()
 	source["tools"] = []any{object{"type": "namespace", "name": "functions", "tools": []any{object{"type": "custom", "name": "exec"}}}}
 	input := "text(\"diagnostic\");\n"
-	encoded, err := json.Marshal(input)
+	encoded, err := json.Marshal(input, json.Deterministic(true))
 	if err != nil {
 		t.Fatal(err)
 	}

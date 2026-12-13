@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ func imageEndpoint(edit bool, rule execution.BaseURLRule) execution.Endpoint {
 	return e
 }
 
-func encodeImage(ctx context.Context, req execution.Request, fields map[string]json.RawMessage) ([]byte, string, error) {
+func encodeImage(ctx context.Context, req execution.Request, fields map[string]jsontext.Value) ([]byte, string, error) {
 	const contentType = "application/json"
 	edit := req.Interface == imageEdit
 	for field := range fields {
@@ -79,7 +80,7 @@ func encodeImage(ctx context.Context, req execution.Request, fields map[string]j
 
 func imageMeasurement(data []byte) (*metering.Measurement, error) {
 	var result struct {
-		Error *json.RawMessage `json:"error"`
+		Error *jsontext.Value `json:"error"`
 		Data  []struct {
 			B64 string `json:"b64_json"`
 			URL string `json:"url"`

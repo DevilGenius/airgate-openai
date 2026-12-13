@@ -1,7 +1,8 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 
@@ -127,7 +128,7 @@ func (d *oauthDocument) finish(data []byte) ([]byte, error) {
 			item["role"] = "assistant"
 			item["content"] = []any{map[string]any{"type": "output_text", "text": draft.value.String(), "annotations": []any{}}}
 		} else {
-			if draft.callID == "" || draft.name == "" || !json.Valid([]byte(draft.value.String())) {
+			if draft.callID == "" || draft.name == "" || !jsontext.Value(draft.value.String()).IsValid() {
 				return nil, errors.New("incomplete OAuth function call")
 			}
 			item["name"], item["call_id"], item["arguments"] = draft.name, draft.callID, draft.value.String()

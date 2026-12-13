@@ -1,10 +1,12 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func TestTransportEnvelopeFormatting(t *testing.T) {
@@ -112,7 +114,7 @@ func TestNestedTransportRetainsExactReplayAndArguments(t *testing.T) {
 			source := testSource()
 			source["tools"] = []any{object{"type": kind, "name": "shell"}}
 			_, bridge := mustPrepare(t, source, "account/key", cache)
-			envelope := object{"tool": "shell", "args": object{"number": json.Number("9007199254740993")}}
+			envelope := object{"tool": "shell", "args": object{"number": protocol.JSONNumber("9007199254740993")}}
 			if kind == "custom" {
 				envelope["args"] = "exact raw input\nwith \\ and quotes \""
 			}

@@ -1,11 +1,15 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 const maxEnvelopeBytes = 1 << 20
@@ -77,43 +81,33 @@ func transportShape(value any) string {
 		format = "json_string"
 	}
 	detail := fmt.Sprintf("format=%s; bytes=%d", format, len(raw))
-	var syntax *json.SyntaxError
-	var decoded any
-	if err := json.Unmarshal([]byte(raw), &decoded); errors.As(err, &syntax) {
-		detail += fmt.Sprintf("; json_offset=%d; json_failure=%s", syntax.Offset, jsonFailureKind(raw, syntax))
+	var syntax *jsontext.SyntacticError
+	if _, err := jsontext.AppendFormat(nil, raw); errors.As(err, &syntax) {
+		detail += fmt.Sprintf("; json_offset=%d; json_failure=%s", syntax.ByteOffset, jsonFailureKind(raw, syntax))
 	}
 	return detail
 }
 
 // Classify the parser's structural context without returning its message, which
 // can contain a byte from the caller's code. Offsets use the original wire text.
-func jsonFailureKind(raw string, syntax *json.SyntaxError) string {
+func jsonFailureKind(raw string, syntax *jsontext.SyntacticError) string {
 	if syntax == nil {
 		return "unknown"
 	}
-	message := syntax.Error()
-	if syntax.Offset > 0 && syntax.Offset <= int64(len(raw)) && raw[syntax.Offset-1] < 0x20 {
-		return "raw_control"
-	}
-	if syntax.Offset > 1 && raw[syntax.Offset-2] == '\\' {
-		return "invalid_escape"
-	}
-	if syntax.Offset > 5 && raw[syntax.Offset-6] == '\\' && raw[syntax.Offset-5] == 'u' {
-		return "invalid_escape"
-	}
+	message := syntax.Err.Error()
 	switch {
-	case strings.Contains(message, "unexpected end of JSON input"):
+	case errors.Is(syntax, io.ErrUnexpectedEOF):
 		return "unexpected_eof"
 	case strings.Contains(message, "after top-level value"):
 		return "trailing_data"
-	case strings.Contains(message, "in string escape code"), strings.Contains(message, "in \\u hexadecimal character escape"):
+	case strings.Contains(message, "invalid escape sequence"):
 		return "invalid_escape"
-	case strings.Contains(message, "in string literal"):
-		if syntax.Offset > 0 && syntax.Offset <= int64(len(raw)) && raw[syntax.Offset-1] < 0x20 {
+	case strings.Contains(message, "in string"):
+		if syntax.ByteOffset < int64(len(raw)) && raw[syntax.ByteOffset] < 0x20 {
 			return "raw_control"
 		}
 		return "invalid_string"
-	case strings.Contains(message, "after object key"), strings.Contains(message, "after array element"):
+	case strings.Contains(message, "after object name"), strings.Contains(message, "after object value"), strings.Contains(message, "after array value"):
 		return "missing_separator"
 	default:
 		return "unexpected_token"
@@ -187,10 +181,9 @@ func recoverTransportEnvelope(value any, catalog map[string]tool) (object, bool)
 		return nil, false
 	}
 	argument := raw[len(match[0]):]
-	decoder := json.NewDecoder(strings.NewReader(argument))
-	decoder.UseNumber()
+	decoder := jsontext.NewDecoder(strings.NewReader(argument))
 	var literal any
-	if decoder.Decode(&literal) != nil {
+	if json.UnmarshalDecode(decoder, &literal, protocol.PreserveNumbers()) != nil {
 		return nil, false
 	}
 	tail := strings.TrimSpace(argument[decoder.InputOffset():])
@@ -250,6 +243,7 @@ func decodeEnvelopeValue(raw string) (any, bool) {
 	// characters, and repair illegal backslash escapes only after strict decoding
 	// fails. Never infer missing quotes, separators, closing delimiters or values.
 	fixed := repairTransportJSONStrings(raw)
+	value = nil
 	if fixed != raw && decode([]byte(fixed), &value) == nil {
 		return value, true
 	}

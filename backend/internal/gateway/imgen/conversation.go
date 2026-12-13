@@ -3,7 +3,7 @@ package imgen
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,7 +125,7 @@ func (c *Client) prepareConversation(prompt, chatToken, proofToken, convID, pare
 	var result struct {
 		ConduitToken string `json:"conduit_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
 		return "", err
 	}
 	return result.ConduitToken, nil

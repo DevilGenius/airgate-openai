@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,7 +22,7 @@ type openAISessionState struct {
 	SessionID       string    `json:"session_id,omitempty"`
 	ConversationID  string    `json:"conversation_id,omitempty"`
 	PromptCacheKey  string    `json:"prompt_cache_key,omitempty"`
-	AccountID       int64     `json:"account_id,omitempty"`
+	AccountID       int64     `json:"account_id,omitzero"`
 	LastResponseID  string    `json:"last_response_id,omitempty"`
 	LastTurnState   string    `json:"last_turn_state,omitempty"`
 	LastSeenAt      time.Time `json:"last_seen_at"`

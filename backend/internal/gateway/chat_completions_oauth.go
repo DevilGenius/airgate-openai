@@ -3,7 +3,8 @@ package gateway
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"strings"
@@ -356,8 +357,7 @@ func (s *chatCompletionsStreamWriter) finalize() {
 	}
 	if s.includeUsage && s.usage != nil {
 		usageChunk := s.makeChunkBase()
-		usageChunk["choices"] = []any{}
-		usageChunk["usage"] = s.usage
+		usageChunk.Usage = s.usage
 		if b, err := json.Marshal(usageChunk); err == nil {
 			_, _ = fmt.Fprintf(s.w, "data: %s\n\n", b)
 		}
@@ -368,33 +368,35 @@ func (s *chatCompletionsStreamWriter) finalize() {
 	}
 }
 
-func (s *chatCompletionsStreamWriter) makeChunkBase() map[string]any {
-	return map[string]any{
-		"id":      s.id,
-		"object":  "chat.completion.chunk",
-		"created": s.created,
-		"model":   s.model,
-	}
+type chatStreamChoice struct {
+	Index        int            `json:"index"`
+	Delta        map[string]any `json:"delta"`
+	FinishReason *string        `json:"finish_reason"`
+}
+
+type chatStreamChunk struct {
+	ID      string             `json:"id"`
+	Object  string             `json:"object"`
+	Created int64              `json:"created"`
+	Model   string             `json:"model"`
+	Choices []chatStreamChoice `json:"choices"`
+	Usage   map[string]any     `json:"usage,omitzero"`
+}
+
+func (s *chatCompletionsStreamWriter) makeChunkBase() chatStreamChunk {
+	return chatStreamChunk{ID: s.id, Object: "chat.completion.chunk", Created: s.created, Model: s.model}
 }
 
 func (s *chatCompletionsStreamWriter) makeDeltaChunk(delta map[string]any) []byte {
 	base := s.makeChunkBase()
-	base["choices"] = []map[string]any{{
-		"index":         0,
-		"delta":         delta,
-		"finish_reason": nil,
-	}}
+	base.Choices = []chatStreamChoice{{Delta: delta}}
 	b, _ := json.Marshal(base)
 	return b
 }
 
 func (s *chatCompletionsStreamWriter) makeFinishChunk(finishReason string) []byte {
 	base := s.makeChunkBase()
-	base["choices"] = []map[string]any{{
-		"index":         0,
-		"delta":         map[string]any{},
-		"finish_reason": finishReason,
-	}}
+	base.Choices = []chatStreamChoice{{FinishReason: &finishReason}}
 	b, _ := json.Marshal(base)
 	return b
 }
@@ -646,12 +648,12 @@ func patchResponsesOutput(raw string, result WSResult) []byte {
 	if !response.IsObject() {
 		return nil
 	}
-	var output []json.RawMessage
+	var output []jsontext.Value
 	for _, item := range response.Get("output").Array() {
 		if item.Get("type").String() != "reasoning" {
 			return nil
 		}
-		output = append(output, json.RawMessage(item.Raw))
+		output = append(output, jsontext.Value(item.Raw))
 	}
 	// Retained reasoning must not suppress the existing delta-only fallback.
 	for _, item := range patchedOutput {

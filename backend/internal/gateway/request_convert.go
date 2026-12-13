@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"strings"
 
@@ -494,7 +495,7 @@ func normalizeResponsesToolChoice(tc gjson.Result) any {
 		}
 	}
 	if !tc.IsObject() {
-		return json.RawMessage(tc.Raw)
+		return jsontext.Value(tc.Raw)
 	}
 
 	typeVal := strings.TrimSpace(tc.Get("type").String())
@@ -518,21 +519,21 @@ func normalizeResponsesToolChoice(tc gjson.Result) any {
 		return typeVal
 	}
 
-	return json.RawMessage(tc.Raw)
+	return jsontext.Value(tc.Raw)
 }
 
 // fixObjectSchema 递归修复 JSON Schema：为 type=object 但缺少 properties 的节点补充空 properties
-func fixObjectSchema(raw []byte) json.RawMessage {
+func fixObjectSchema(raw []byte) jsontext.Value {
 	var schema map[string]any
 	if err := json.Unmarshal(raw, &schema); err != nil {
-		return json.RawMessage(raw)
+		return jsontext.Value(raw)
 	}
 	fixSchemaNode(schema)
 	fixed, err := json.Marshal(schema)
 	if err != nil {
-		return json.RawMessage(raw)
+		return jsontext.Value(raw)
 	}
-	return json.RawMessage(fixed)
+	return jsontext.Value(fixed)
 }
 
 func fixSchemaNode(node map[string]any) {

@@ -1,7 +1,8 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"strconv"
 
@@ -38,31 +39,28 @@ type apiMeter struct {
 	usage apiTokenUsage
 }
 
+type usageFields struct {
+	Usage jsontext.Value `json:"usage"`
+	Tier  string         `json:"service_tier"`
+}
+
+// Decode the outer and nested counters with the event itself. Only retain the
+// small usage object; copying response.output here can duplicate the full reply.
 type usageEnvelope struct {
-	Usage    json.RawMessage `json:"usage"`
-	Tier     string          `json:"service_tier"`
-	Response json.RawMessage `json:"response"`
+	usageFields
+	Response *struct {
+		usageFields
+		responseStop
+		Response jsontext.Value `json:"response"`
+	} `json:"response"`
 }
 
-func nativeAPIUsage(data []byte, iface protocol.ID) (*metering.Measurement, error) {
-	var meter apiMeter
-	return meter.observe(data, iface)
-}
-
-func (meter *apiMeter) observe(data []byte, iface protocol.ID) (*metering.Measurement, error) {
-	var envelope usageEnvelope
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, err
-	}
+func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*metering.Measurement, error) {
 	previousTier := meter.tier
 	if envelope.Tier != "" {
 		meter.tier = envelope.Tier
 	}
-	if len(envelope.Response) > 0 && string(envelope.Response) != "null" {
-		var nested usageEnvelope
-		if err := json.Unmarshal(envelope.Response, &nested); err != nil {
-			return nil, err
-		}
+	if nested := envelope.Response; nested != nil {
 		if len(nested.Response) > 0 && string(nested.Response) != "null" {
 			return nil, errors.New("nested response envelope")
 		}

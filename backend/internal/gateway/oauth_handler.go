@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -42,7 +42,7 @@ func (h *OAuthDevHandler) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	if err := json.MarshalWrite(w, map[string]string{
 		"authorize_url": resp.AuthorizeURL,
 		"state":         resp.State,
 	}); err != nil {
@@ -61,7 +61,7 @@ func (h *OAuthDevHandler) handleCallback(w http.ResponseWriter, r *http.Request)
 		Code  string `json:"code"`
 		State string `json:"state"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Code == "" || body.State == "" {
+	if err := json.UnmarshalRead(r.Body, &body); err != nil || body.Code == "" || body.State == "" {
 		http.Error(w, `{"error":"缺少 code 或 state 参数"}`, http.StatusBadRequest)
 		return
 	}
@@ -93,7 +93,7 @@ func (h *OAuthDevHandler) handleCallback(w http.ResponseWriter, r *http.Request)
 	)
 
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]interface{}{
+	if err := json.MarshalWrite(w, map[string]interface{}{
 		"success": true,
 		"account": account,
 	}); err != nil {
@@ -166,7 +166,7 @@ func (h *OAuthDevHandler) handleTokenRefresh(w http.ResponseWriter, r *http.Requ
 			"updated_credentials", updated,
 		)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.MarshalWrite(w, map[string]interface{}{
 			"plan_type":                 result.Extra["plan_type"],
 			"subscription_active_until": result.ExpiresAt,
 			"source":                    "realtime",
@@ -186,7 +186,7 @@ func (h *OAuthDevHandler) handleTokenRefresh(w http.ResponseWriter, r *http.Requ
 		"subscription_active_until", account.Credentials["subscription_active_until"],
 	)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.MarshalWrite(w, map[string]interface{}{
 		"plan_type":                 account.Credentials["plan_type"],
 		"subscription_active_until": account.Credentials["subscription_active_until"],
 		"source":                    "cached",
@@ -222,12 +222,12 @@ func (h *OAuthDevHandler) handleUsage(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	if snapshot == nil {
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.MarshalWrite(w, map[string]interface{}{
 			"available": false,
 		})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.MarshalWrite(w, map[string]interface{}{
 		"available": true,
 		"usage":     snapshot,
 	})

@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
@@ -467,7 +469,7 @@ func int64FromAny(value interface{}) int64 {
 		return int64(v)
 	case float32:
 		return int64(v)
-	case json.Number:
+	case protocol.JSONNumber:
 		n, _ := v.Int64()
 		return n
 	case string:

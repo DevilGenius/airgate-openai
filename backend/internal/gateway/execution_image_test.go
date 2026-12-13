@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +16,7 @@ func TestImageExecutorCountsDeliveredOutputsNotRequestedCount(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		var input map[string]any
-		if r.URL.Path != "/v1/images/generations" || json.NewDecoder(r.Body).Decode(&input) != nil || input["model"] != "mapped" || input["n"] != float64(3) {
+		if r.URL.Path != "/v1/images/generations" || json.UnmarshalRead(r.Body, &input) != nil || input["model"] != "mapped" || input["n"] != float64(3) {
 			t.Error(r.URL.Path, input)
 		}
 		_, _ = io.WriteString(w, `{"data":[{"b64_json":"YQ=="},{"b64_json":"Yg=="}]}`)

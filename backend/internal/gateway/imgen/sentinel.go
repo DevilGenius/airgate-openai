@@ -2,7 +2,7 @@ package imgen
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"log/slog"
@@ -54,7 +54,7 @@ func (c *Client) getChatRequirements() (*ChatRequirementsResult, error) {
 			Difficulty string `json:"difficulty"`
 		} `json:"proofofwork"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
 		return nil, err
 	}
 

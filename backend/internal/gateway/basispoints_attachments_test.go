@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"image"
 	"image/png"
@@ -123,7 +123,7 @@ func TestBasispointsAttachmentErrorClassification(t *testing.T) {
 				}
 				w.Header().Set("Retry-After", "12")
 				w.WriteHeader(tc.status)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": tc.message}})
+				_ = json.MarshalWrite(w, map[string]any{"error": map[string]any{"message": tc.message}})
 			})
 			outcome, used, err := g.tryBasispointsOAuth(context.Background(), req)
 			if err != nil || !used || outcome.Kind != tc.kind || outcome.Upstream.StatusCode != tc.status {

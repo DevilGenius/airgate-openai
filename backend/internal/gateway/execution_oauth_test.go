@@ -2,7 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,7 +123,7 @@ func TestNativeOAuthAccountBaseURL(t *testing.T) {
 
 func TestCustomOAuthNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
 	const endpoint = "wss://example.test/responses"
-	body := map[string]json.RawMessage{"input": json.RawMessage(`"hello"`), "temperature": json.RawMessage(`0.5`)}
+	body := map[string]jsontext.Value{"input": jsontext.Value(`"hello"`), "temperature": jsontext.Value(`0.5`)}
 	if err := normalizeNativeOAuthBody(body, endpoint); err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +137,12 @@ func TestCustomOAuthNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
 	if err := json.Unmarshal(body["input"], &input); err != nil || len(input) != 1 || input[0].Role != "user" || len(input[0].Content) != 1 || input[0].Content[0].Text != "hello" {
 		t.Fatal(string(body["input"]), err)
 	}
-	body["max_output_tokens"] = json.RawMessage(`null`)
-	body["max_completion_tokens"] = json.RawMessage(`32`)
+	body["max_output_tokens"] = jsontext.Value(`null`)
+	body["max_completion_tokens"] = jsontext.Value(`32`)
 	if err := normalizeNativeOAuthBody(body, endpoint); err != nil || string(body["max_output_tokens"]) != "32" || body["max_completion_tokens"] != nil || string(body["temperature"]) != "0.5" {
 		t.Fatal("explicit ceiling not normalized", err)
 	}
-	body["max_tokens"] = json.RawMessage(`128`)
+	body["max_tokens"] = jsontext.Value(`128`)
 	if err := normalizeNativeOAuthBody(body, endpoint); err == nil {
 		t.Fatal("accepted conflicting limits")
 	}
@@ -150,14 +151,14 @@ func TestCustomOAuthNormalizesShorthandWithoutDroppingLimits(t *testing.T) {
 func TestBuiltinCodexStripsUnsupportedFields(t *testing.T) {
 	for _, endpoint := range []string{"", ChatGPTWSURL, ChatGPTSSEURL} {
 		for _, key := range []string{"max_output_tokens", "max_completion_tokens", "max_tokens"} {
-			body := map[string]json.RawMessage{
-				key: json.RawMessage(`32`), "input": json.RawMessage(`"hello"`),
-				"temperature": json.RawMessage(`0.5`), "top_p": json.RawMessage(`1`),
-				"context_management": json.RawMessage(`[]`), "truncation": json.RawMessage(`"auto"`),
-				"stream_options": json.RawMessage(`{}`), "user": json.RawMessage(`"u"`),
-				"output_config": json.RawMessage(`{}`), "messages": json.RawMessage(`[]`),
-				"reasoning": json.RawMessage(`{"effort":"high"}`),
-				"tools":     json.RawMessage(`[{"type":"function","name":"f","parameters":{"properties":{"max_output_tokens":{"type":"integer"}}}}]`),
+			body := map[string]jsontext.Value{
+				key: jsontext.Value(`32`), "input": jsontext.Value(`"hello"`),
+				"temperature": jsontext.Value(`0.5`), "top_p": jsontext.Value(`1`),
+				"context_management": jsontext.Value(`[]`), "truncation": jsontext.Value(`"auto"`),
+				"stream_options": jsontext.Value(`{}`), "user": jsontext.Value(`"u"`),
+				"output_config": jsontext.Value(`{}`), "messages": jsontext.Value(`[]`),
+				"reasoning": jsontext.Value(`{"effort":"high"}`),
+				"tools":     jsontext.Value(`[{"type":"function","name":"f","parameters":{"properties":{"max_output_tokens":{"type":"integer"}}}}]`),
 			}
 			tools := string(body["tools"])
 			if err := normalizeNativeOAuthBody(body, endpoint); err != nil {
@@ -172,7 +173,7 @@ func TestBuiltinCodexStripsUnsupportedFields(t *testing.T) {
 
 func TestBuiltinCodexValidatesLimitsBeforeStripping(t *testing.T) {
 	for _, raw := range []string{`{"max_tokens":0}`, `{"max_output_tokens":1.5}`, `{"max_tokens":32,"max_completion_tokens":64}`} {
-		var body map[string]json.RawMessage
+		var body map[string]jsontext.Value
 		if err := json.Unmarshal([]byte(raw), &body); err != nil {
 			t.Fatal(err)
 		}
@@ -207,8 +208,8 @@ func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
 		calls := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
-			var in map[string]json.RawMessage
-			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || string(in["max_output_tokens"]) != "32" {
+			var in map[string]jsontext.Value
+			if err := json.UnmarshalRead(r.Body, &in); err != nil || string(in["max_output_tokens"]) != "32" {
 				t.Error("lost limit", err)
 			}
 			if reject {

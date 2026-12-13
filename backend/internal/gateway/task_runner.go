@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 const (
@@ -364,7 +366,7 @@ func stringIDFromAny(value any) string {
 		if v > 0 && v == float64(int64(v)) {
 			return strconv.FormatInt(int64(v), 10)
 		}
-	case json.Number:
+	case protocol.JSONNumber:
 		return strings.TrimSpace(v.String())
 	}
 	return ""

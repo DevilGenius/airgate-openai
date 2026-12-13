@@ -1,19 +1,18 @@
 package authcompat
 
 import (
-	"bytes"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/mail"
 	"strconv"
 	"strings"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func decodeJSON(data []byte, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode(target)
+	return json.Unmarshal(data, target, protocol.PreserveNumbers())
 }
 
 func asMap(value any) map[string]any {
@@ -34,7 +33,7 @@ func stringValue(value any) string {
 	switch typed := value.(type) {
 	case string:
 		return strings.TrimSpace(typed)
-	case json.Number:
+	case protocol.JSONNumber:
 		return typed.String()
 	case float64, float32, int, int32, int64, uint, uint32, uint64, bool:
 		return fmt.Sprint(typed)

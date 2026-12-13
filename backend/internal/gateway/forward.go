@@ -3,7 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -853,7 +854,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *providerRequest) 
 	)
 
 	runAttempt := func(msg []byte, w http.ResponseWriter) (WSResult, error) {
-		if err := writeWebSocketJSON(conn, json.RawMessage(msg)); err != nil {
+		if err := writeWebSocketJSON(conn, jsontext.Value(msg)); err != nil {
 			return WSResult{}, fmt.Errorf("发送 WebSocket 消息失败: %w", err)
 		}
 		lastSSEHandler = nil

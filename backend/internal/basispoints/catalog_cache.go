@@ -2,7 +2,7 @@ package basispoints
 
 import (
 	"container/list"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"sort"
 	"sync"

@@ -6,7 +6,7 @@ import (
 	"crypto/sha3"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"math/rand"
 	"time"

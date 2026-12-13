@@ -3,7 +3,7 @@ package imgen
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"image"
 	_ "image/jpeg"

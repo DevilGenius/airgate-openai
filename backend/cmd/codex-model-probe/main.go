@@ -7,7 +7,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -172,7 +173,7 @@ func run() error {
 		out.Error = result.Err.Error()
 	}
 	out.Seconds = time.Since(started).Seconds()
-	rendered, err := json.MarshalIndent(out, "", "  ")
+	rendered, err := json.Marshal(out, jsontext.WithIndent("  "), json.Deterministic(true))
 	if err != nil {
 		return err
 	}

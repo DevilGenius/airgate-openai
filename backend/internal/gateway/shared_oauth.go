@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"time"
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"

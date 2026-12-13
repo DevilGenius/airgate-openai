@@ -3,25 +3,27 @@ package basispoints
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func TestFunctionSchemaRejectsInvalidBatchWithoutReplay(t *testing.T) {
 	source := testSource()
 	source["tools"] = []any{object{"type": "function", "name": "shell", "parameters": object{
 		"type": "object", "required": []any{"count"}, "additionalProperties": false,
-		"properties": object{"count": object{"type": "integer", "minimum": json.Number("9007199254740993"), "maximum": json.Number("9007199254740995")}},
+		"properties": object{"count": object{"type": "integer", "minimum": protocol.JSONNumber("9007199254740993"), "maximum": protocol.JSONNumber("9007199254740995")}},
 	}}}
 	for _, args := range []string{`{}`, `{"count":1}`, `{"count":9007199254740993,"extra":1}`, `{"count":9007199254740993.5}`} {
 		cache := new(ReplayCache)
 		_, b := mustPrepare(t, source, "scope", cache)
-		valid := nativeCall(object{"name": "shell", "arguments": object{"count": json.Number("9007199254740993")}})
+		valid := nativeCall(object{"name": "shell", "arguments": object{"count": protocol.JSONNumber("9007199254740993")}})
 		invalid := nativeCall(object{"name": "shell", "arguments": args})
 		invalid["id"], invalid["call_id"] = "fc_bad", "call_bad"
 		response := object{"output": []any{valid, invalid}}
@@ -34,7 +36,7 @@ func TestFunctionSchemaRejectsInvalidBatchWithoutReplay(t *testing.T) {
 		}
 	}
 	_, b := mustPrepare(t, source, "scope", nil)
-	if err := b.translateResponse(object{"output": []any{nativeCall(object{"name": "shell", "arguments": object{"count": json.Number("9007199254740993.0")}})}}); err != nil {
+	if err := b.translateResponse(object{"output": []any{nativeCall(object{"name": "shell", "arguments": object{"count": protocol.JSONNumber("9007199254740993.0")}})}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -72,11 +74,11 @@ func TestFunctionSchemaConstraintsAndExternalReferences(t *testing.T) {
 func TestReplayIdleTTLAndSnapshotIsolation(t *testing.T) {
 	now := time.Unix(100, 0)
 	cache := &ReplayCache{now: func() time.Time { return now }}
-	cache.put("a", "id", object{"n": json.Number("9007199254740993")})
+	cache.put("a", "id", object{"n": protocol.JSONNumber("9007199254740993")})
 	now = now.Add(time.Hour)
 	got := cache.get("a", "id")
 	got["n"] = "changed"
-	if cache.get("a", "id")["n"] != json.Number("9007199254740993") {
+	if cache.get("a", "id")["n"] != protocol.JSONNumber("9007199254740993") {
 		t.Fatal("snapshot mutation or precision loss")
 	}
 	now = now.Add(replayCacheIdleTTL)
@@ -327,11 +329,11 @@ func TestToolSchemaRejectsUnboundedExponentsBeforeExpansion(t *testing.T) {
 		source := testSource()
 		source["tools"] = []any{object{"type": "function", "name": "shell", "parameters": object{"type": "object", "properties": object{"n": object{"type": "number"}}}}}
 		_, b := mustPrepare(t, source, "scope", nil)
-		response := object{"output": []any{nativeCall(object{"name": "shell", "arguments": object{"n": json.Number(number)}})}}
+		response := object{"output": []any{nativeCall(object{"name": "shell", "arguments": object{"n": protocol.JSONNumber(number)}})}}
 		if err := b.translateResponse(response); err == nil {
 			t.Fatal("unbounded argument exponent accepted")
 		}
-		source["tools"] = []any{object{"type": "function", "name": "shell", "parameters": object{"type": "object", "properties": object{"n": object{"type": "number", "minimum": json.Number(number)}}}}}
+		source["tools"] = []any{object{"type": "function", "name": "shell", "parameters": object{"type": "object", "properties": object{"n": object{"type": "number", "minimum": protocol.JSONNumber(number)}}}}}
 		raw, _ := json.Marshal(source)
 		if _, _, err := Prepare(raw, "", nil); err == nil {
 			t.Fatal("unbounded schema exponent accepted")

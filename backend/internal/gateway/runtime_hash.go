@@ -17,8 +17,8 @@ type runtimeHashState struct {
 type runtimeHashCacheStats struct {
 	Size              int `json:"size"`
 	Capacity          int `json:"capacity"`
-	CybersecurityRisk int `json:"cybersecurity_risk,omitempty"`
-	InvalidPrompt     int `json:"invalid_prompt,omitempty"`
+	CybersecurityRisk int `json:"cybersecurity_risk,omitzero"`
+	InvalidPrompt     int `json:"invalid_prompt,omitzero"`
 }
 
 type runtimeHashStats struct {

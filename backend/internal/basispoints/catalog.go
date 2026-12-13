@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"sort"
 	"strings"
@@ -32,7 +32,7 @@ func describeCatalog(catalog []any) string {
 }
 
 func quoted(value any) string {
-	raw, _ := json.Marshal(value)
+	raw, _ := json.Marshal(value, json.Deterministic(true))
 	return string(raw)
 }
 

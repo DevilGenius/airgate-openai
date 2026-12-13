@@ -3,13 +3,15 @@ package basispoints
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func mustTestValue[T any](t *testing.T, value any) T {
@@ -137,7 +139,7 @@ func TestStreamingToolRoundTripPreservesNativeIdentity(t *testing.T) {
 			source := testSource()
 			source["tools"] = []any{object{"type": "namespace", "name": "client", "tools": []any{object{"type": kind, "name": "run"}}}}
 			_, bridge := mustPrepare(t, source, "account/key/session", cache)
-			envelope := object{"name": "client.run", "arguments": object{"number": json.Number("9007199254740993")}}
+			envelope := object{"name": "client.run", "arguments": object{"number": protocol.JSONNumber("9007199254740993")}}
 			if kind == "custom" {
 				delete(envelope, "arguments")
 				envelope["input"] = "*** Begin Patch\n*** End Patch"

@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image"
@@ -2039,7 +2040,7 @@ func (g *OpenAIGateway) generateImagesViaResponsesTool(ctx context.Context, req 
 		}
 		wsDialMs = attemptWSDialMs
 
-		if err := writeWebSocketJSON(conn, json.RawMessage(createMsg)); err != nil {
+		if err := writeWebSocketJSON(conn, jsontext.Value(createMsg)); err != nil {
 			_ = conn.Close()
 			reason := fmt.Sprintf("发送 WebSocket 消息失败: %v", err)
 			outcome := transientOutcome(reason)
@@ -2071,7 +2072,7 @@ func (g *OpenAIGateway) generateImagesViaResponsesTool(ctx context.Context, req 
 					conn = retryConn
 					wsDialMs += time.Since(retryDialStart).Milliseconds()
 					handler = &imagesSilentHandler{accountID: account.ID, timing: newResponseEventTiming(start)}
-					if writeErr := writeWebSocketJSON(conn, json.RawMessage(createMsg)); writeErr == nil {
+					if writeErr := writeWebSocketJSON(conn, jsontext.Value(createMsg)); writeErr == nil {
 						wsResult = ReceiveWSResponse(ctx, conn, handler)
 					} else {
 						wsResult = WSResult{Err: fmt.Errorf("发送 Agent Identity 重试消息失败: %w", writeErr)}

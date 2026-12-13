@@ -2,7 +2,7 @@ package basispoints
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func repairCall(id, target, code string) object {
@@ -49,7 +51,7 @@ func repairEvents(t *testing.T, body io.ReadCloser) []object {
 	})
 	require.NoError(t, err)
 	for i, event := range events {
-		require.Equal(t, json.Number(fmt.Sprint(i)), event["sequence_number"])
+		require.Equal(t, protocol.JSONNumber(fmt.Sprint(i)), event["sequence_number"])
 	}
 	return events
 }
@@ -95,15 +97,15 @@ func TestToolRepairKeepsOneResponseAndAtomicToolBatch(t *testing.T) {
 	events := repairEvents(t, stream)
 	require.Equal(t, 1, calls)
 	counts := make(map[string]int)
-	var indexes []json.Number
+	var indexes []protocol.JSONNumber
 	for _, event := range events {
 		kind := text(event["type"])
 		counts[kind]++
 		if kind == "response.output_item.added" {
-			indexes = append(indexes, repairValue[json.Number](t, event["output_index"]))
+			indexes = append(indexes, repairValue[protocol.JSONNumber](t, event["output_index"]))
 		}
 	}
-	require.Equal(t, []json.Number{"1", "2"}, indexes)
+	require.Equal(t, []protocol.JSONNumber{"1", "2"}, indexes)
 	require.Equal(t, 1, counts["response.created"])
 	require.Equal(t, 1, counts["response.completed"])
 	require.Equal(t, 1, counts["response.output_text.delta"])
@@ -114,10 +116,10 @@ func TestToolRepairKeepsOneResponseAndAtomicToolBatch(t *testing.T) {
 	require.Equal(t, "msg_original", repairValue[object](t, output[0])["id"])
 	require.Equal(t, code, repairValue[object](t, output[2])["input"])
 	usage := repairValue[object](t, last["usage"])
-	require.Equal(t, json.Number("30"), usage["input_tokens"])
-	require.Equal(t, json.Number("7"), usage["output_tokens"])
-	require.Equal(t, json.Number("37"), usage["total_tokens"])
-	require.Equal(t, json.Number("4"), repairValue[object](t, usage["input_tokens_details"])["cached_tokens"])
+	require.Equal(t, protocol.JSONNumber("30"), usage["input_tokens"])
+	require.Equal(t, protocol.JSONNumber("7"), usage["output_tokens"])
+	require.Equal(t, protocol.JSONNumber("37"), usage["total_tokens"])
+	require.Equal(t, protocol.JSONNumber("4"), repairValue[object](t, usage["input_tokens_details"])["cached_tokens"])
 	require.True(t, reflect.DeepEqual(repairedCustom, cache.get("repair-scope", "fixed_exec")))
 	require.Nil(t, cache.get("repair-scope", "bad"))
 	require.EqualValues(t, 1, upstream.closed.Load())
@@ -155,8 +157,8 @@ func TestToolRepairBoundsAttemptsAndPreservesFailureUsage(t *testing.T) {
 				require.Empty(t, response["output"])
 			}
 			usage := repairValue[object](t, response["usage"])
-			require.Equal(t, json.Number("50"), usage["input_tokens"])
-			require.Equal(t, json.Number("8"), usage["output_tokens"])
+			require.Equal(t, protocol.JSONNumber("50"), usage["input_tokens"])
+			require.Equal(t, protocol.JSONNumber("8"), usage["output_tokens"])
 		})
 	}
 }
@@ -312,7 +314,7 @@ func TestToolRepairDoesNotRetryCallbackFailure(t *testing.T) {
 	require.Equal(t, 1, calls)
 	require.Equal(t, "response.failed", events[0]["type"])
 	response := repairValue[object](t, events[0]["response"])
-	require.Equal(t, json.Number("30"), repairValue[object](t, response["usage"])["input_tokens"])
+	require.Equal(t, protocol.JSONNumber("30"), repairValue[object](t, response["usage"])["input_tokens"])
 }
 
 func TestToolRepairCloseCancelsInFlightCorrection(t *testing.T) {
@@ -391,7 +393,7 @@ func TestToolRepairReaderRejectsIncompleteOrMissingTools(t *testing.T) {
 				require.Error(t, err)
 			}
 			if kind != "truncated" {
-				require.Equal(t, json.Number("10"), repairValue[object](t, actual["usage"])["input_tokens"])
+				require.Equal(t, protocol.JSONNumber("10"), repairValue[object](t, actual["usage"])["input_tokens"])
 			}
 		})
 	}
@@ -431,7 +433,7 @@ func TestToolRepairPreservesAlreadyValidOperations(t *testing.T) {
 			changed["id"], changed["call_id"] = "fc_changed", "changed"
 			initial := repairResponse("resp_original", 10, 2, valid, repairCall("bad", "", "text(42)"))
 			corrected := repairResponse("resp_correction", 20, 3, changed, repairCall("fixed", "functions.exec", "text(42)"))
-			before, err := json.Marshal(corrected)
+			before, err := json.Marshal(corrected, json.Deterministic(true))
 			require.NoError(t, err)
 			calls := 0
 			body := bridge.StreamWithToolRepair(context.Background(), io.NopCloser(strings.NewReader(sse(object{"type": "response.completed", "response": initial}))), func(context.Context, object, error) (object, error) {
@@ -459,10 +461,10 @@ func TestToolRepairPreservesAlreadyValidOperations(t *testing.T) {
 			replayed, err := check.translateCall(cached)
 			require.NoError(t, err)
 			require.Equal(t, historyCallFingerprint(first), historyCallFingerprint(replayed))
-			after, err := json.Marshal(corrected)
+			after, err := json.Marshal(corrected, json.Deterministic(true))
 			require.NoError(t, err)
 			require.JSONEq(t, string(before), string(after), "keep native continuation history immutable")
-			require.Equal(t, json.Number("30"), repairValue[object](t, response["usage"])["input_tokens"])
+			require.Equal(t, protocol.JSONNumber("30"), repairValue[object](t, response["usage"])["input_tokens"])
 		})
 	}
 }

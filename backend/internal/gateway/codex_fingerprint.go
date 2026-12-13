@@ -3,7 +3,7 @@ package gateway
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"strings"

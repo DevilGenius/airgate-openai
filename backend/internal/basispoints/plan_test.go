@@ -1,10 +1,12 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func nativePlanTestSchema() object {
@@ -12,10 +14,10 @@ func nativePlanTestSchema() object {
 		"type": "object", "required": []any{"plan"}, "additionalProperties": false,
 		"properties": object{
 			"explanation": object{"type": "string"},
-			"plan": object{"type": "array", "minItems": json.Number("1"), "items": object{
+			"plan": object{"type": "array", "minItems": protocol.JSONNumber("1"), "items": object{
 				"type": "object", "required": []any{"step", "status"}, "additionalProperties": false,
 				"properties": object{
-					"step":   object{"type": "string", "minLength": json.Number("1")},
+					"step":   object{"type": "string", "minLength": protocol.JSONNumber("1")},
 					"status": object{"type": "string", "enum": []any{"pending", "in_progress", "completed"}},
 				},
 			}},
@@ -146,13 +148,13 @@ func TestNativePlanRespectsRequiredAndUnsupportedSchemaConstraints(t *testing.T)
 		func(s object) { s["$ref"] = "#/$defs/plan" },
 		func(s object) { s["additionalProperties"] = object{"type": "string"} },
 		func(s object) {
-			schemaAt(s, "properties", "plan")["minItems"] = json.Number("2")
+			schemaAt(s, "properties", "plan")["minItems"] = protocol.JSONNumber("2")
 		},
 		func(s object) {
-			schemaAt(s, "properties", "plan")["maxItems"] = json.Number("0")
+			schemaAt(s, "properties", "plan")["maxItems"] = protocol.JSONNumber("0")
 		},
 		func(s object) {
-			schemaAt(s, "properties", "plan")["minItems"] = json.Number("1.5")
+			schemaAt(s, "properties", "plan")["minItems"] = protocol.JSONNumber("1.5")
 		},
 		func(s object) {
 			schemaAt(s, "properties", "plan", "items")["required"] = []any{"step", "status", "owner"}
@@ -167,7 +169,7 @@ func TestNativePlanRespectsRequiredAndUnsupportedSchemaConstraints(t *testing.T)
 			schemaAt(s, "properties", "plan", "items", "properties", "step")["pattern"] = "^authorized$"
 		},
 		func(s object) {
-			schemaAt(s, "properties", "plan", "items", "properties", "step")["maxLength"] = json.Number("2")
+			schemaAt(s, "properties", "plan", "items", "properties", "step")["maxLength"] = protocol.JSONNumber("2")
 		},
 	} {
 		bridge := nativePlanTestBridge("")

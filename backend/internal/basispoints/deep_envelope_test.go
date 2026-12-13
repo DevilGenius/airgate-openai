@@ -1,7 +1,8 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"strings"
@@ -35,8 +36,8 @@ func TestTransportJSONFailureDiagnosticsAreStructural(t *testing.T) {
 			}
 			var value any
 			err := json.Unmarshal([]byte(tc.raw), &value)
-			syntax, ok := err.(*json.SyntaxError)
-			if !ok || !strings.Contains(shape, fmt.Sprintf("json_offset=%d;", syntax.Offset)) {
+			syntax, ok := err.(*jsontext.SyntacticError)
+			if !ok || !strings.Contains(shape, fmt.Sprintf("json_offset=%d;", syntax.ByteOffset)) {
 				t.Fatalf("diagnostic must retain the original byte offset: %s", shape)
 			}
 		})

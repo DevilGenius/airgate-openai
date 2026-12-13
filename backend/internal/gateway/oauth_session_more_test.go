@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -152,7 +152,7 @@ func TestTokenResponseErrorMessage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.raw, func(t *testing.T) {
-			tr := &tokenResponse{Error: json.RawMessage(tc.raw)}
+			tr := &tokenResponse{Error: jsontext.Value(tc.raw)}
 			if got := tr.errorMessage(); got != tc.want {
 				t.Fatalf("errorMessage = %q, want %q", got, tc.want)
 			}

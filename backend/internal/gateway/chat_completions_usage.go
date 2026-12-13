@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -23,7 +23,7 @@ func prepareChatCompletionsStreamUsage(
 	body []byte,
 ) chatCompletionsStreamUsagePolicy {
 	policy := chatCompletionsStreamUsagePolicy{upstreamBody: body}
-	if !stream || !isChatCompletionsPath(reqPath) || !json.Valid(body) {
+	if !stream || !isChatCompletionsPath(reqPath) || !jsontext.Value(body).IsValid() {
 		return policy
 	}
 	if gjson.GetBytes(body, "stream_options.include_usage").Bool() {

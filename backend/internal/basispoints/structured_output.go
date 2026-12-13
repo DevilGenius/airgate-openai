@@ -1,7 +1,7 @@
 package basispoints
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"regexp"
 	"strings"
@@ -76,7 +76,7 @@ func prepareStructuredOutput(raw any) (*structuredOutput, error) {
 	if !ok || schema == nil {
 		return nil, fmt.Errorf("basispoints json_schema requires a schema object")
 	}
-	encoded, err := json.Marshal(schema)
+	encoded, err := json.Marshal(schema, json.Deterministic(true))
 	if err != nil || len(encoded) > 1<<20 {
 		return nil, fmt.Errorf("basispoints structured output schema exceeds 1 MiB")
 	}
@@ -101,7 +101,7 @@ func (s *structuredOutput) instructions() string {
 		"Tool calls and refusals remain separate protocol items; use the client tool transport as needed before the final answer. " +
 		"The gateway validates the final JSON before returning it to the client."
 	if s.schema != nil {
-		encoded, _ := json.Marshal(s.format)
+		encoded, _ := json.Marshal(s.format, json.Deterministic(true))
 		prompt += " The final answer must satisfy the schema in this output format: \n" + string(encoded)
 	}
 	return prompt

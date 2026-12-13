@@ -1,7 +1,8 @@
 package gateway
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"strings"
@@ -15,12 +16,12 @@ import (
 // evidence that the model's input window was exceeded.
 func nativeContextRejected(data []byte) bool {
 	type rejection struct {
-		Code    string            `json:"code"`
-		Type    string            `json:"type"`
-		Status  string            `json:"status"`
-		Usage   json.RawMessage   `json:"usage"`
-		Output  []json.RawMessage `json:"output"`
-		Choices []json.RawMessage `json:"choices"`
+		Code    string           `json:"code"`
+		Type    string           `json:"type"`
+		Status  string           `json:"status"`
+		Usage   jsontext.Value   `json:"usage"`
+		Output  []jsontext.Value `json:"output"`
+		Choices []jsontext.Value `json:"choices"`
 		Error   struct {
 			Code string `json:"code"`
 			Type string `json:"type"`

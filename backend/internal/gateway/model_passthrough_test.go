@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"log/slog"
 	"net/http"
@@ -58,7 +58,7 @@ func TestModelPassthroughAPIKeyForward(t *testing.T) {
 					}
 					received <- gjson.GetBytes(body, "model").String()
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": "resp_test", "model": model, "status": "completed", "output": []any{}, "usage": map[string]int{"input_tokens": 10, "output_tokens": 1}})
+					_ = json.MarshalWrite(w, map[string]any{"id": "resp_test", "model": model, "status": "completed", "output": []any{}, "usage": map[string]int{"input_tokens": 10, "output_tokens": 1}})
 				}))
 				defer server.Close()
 				payload := map[string]any{"model": model, "input": "Reply OK", "stream": false}
