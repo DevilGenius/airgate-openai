@@ -52,7 +52,7 @@ func TestImageSafetyRequestCacheTTLAndCapacity(t *testing.T) {
 }
 
 func TestImageSafetyRequestHashSeparatesDifferentRequests(t *testing.T) {
-	base := &sdk.ForwardRequest{
+	base := &providerRequest{
 		Body:    []byte(`{"model":"gpt-image-2","prompt":"same prompt"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json"}},
 		Model:   "gpt-image-2",
@@ -78,7 +78,7 @@ func TestImageSafetyRequestHashSeparatesDifferentRequests(t *testing.T) {
 }
 
 func TestImageSafetyRequestHashUsesStableDigest(t *testing.T) {
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"prompt":"same prompt","model":"gpt-image-2"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json; charset=utf-8"}},
 		Model:   "gpt-image-2",
@@ -115,7 +115,7 @@ func TestImageSafetyRequestHashUsesStableDigest(t *testing.T) {
 }
 
 func TestImageSafetyRequestHashIgnoresMultipartBoundary(t *testing.T) {
-	buildRequest := func(boundary string) *sdk.ForwardRequest {
+	buildRequest := func(boundary string) *providerRequest {
 		t.Helper()
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -138,7 +138,7 @@ func TestImageSafetyRequestHashIgnoresMultipartBoundary(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close multipart writer: %v", err)
 		}
-		return &sdk.ForwardRequest{
+		return &providerRequest{
 			Body:    body.Bytes(),
 			Headers: http.Header{"Content-Type": []string{writer.FormDataContentType()}},
 			Model:   "gpt-image-2",
@@ -160,7 +160,7 @@ func TestImageSafetyRequestHashIgnoresMultipartBoundary(t *testing.T) {
 
 func TestImageSafetyRequestCacheRejectsDuplicateWithoutAccountFailure(t *testing.T) {
 	gateway := &OpenAIGateway{}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"model":"gpt-image-2","prompt":"blocked prompt"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json"}},
 		Model:   "gpt-image-2",
@@ -197,7 +197,7 @@ func TestImageSafetyRequestCacheRejectsDuplicateWithoutAccountFailure(t *testing
 
 func TestImageSafetyRequestHashCaptureAllowsForwardLevelCacheWrite(t *testing.T) {
 	gateway := &OpenAIGateway{}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"model":"gpt-image-2","prompt":"blocked prompt"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json"}},
 		Model:   "gpt-image-2",
@@ -221,7 +221,7 @@ func TestImageSafetyRequestHashCaptureAllowsForwardLevelCacheWrite(t *testing.T)
 }
 
 func TestImageTaskInputCarriesOriginalSafetyRequestHash(t *testing.T) {
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"model":"gpt-image-2","prompt":"blocked prompt","size":"1024x1024"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json"}},
 		Model:   "gpt-image-2",
@@ -252,7 +252,7 @@ func BenchmarkImageSafetyRequestHash(b *testing.B) {
 	} {
 		b.Run(testCase.name, func(b *testing.B) {
 			body := bytes.Repeat([]byte{'a'}, testCase.size)
-			req := &sdk.ForwardRequest{
+			req := &providerRequest{
 				Body:    body,
 				Headers: http.Header{"Content-Type": []string{"application/json"}},
 				Model:   "gpt-image-2",
@@ -300,7 +300,7 @@ func BenchmarkImageSafetyRequestHashMultipart(b *testing.B) {
 			if err := writer.Close(); err != nil {
 				b.Fatal(err)
 			}
-			req := &sdk.ForwardRequest{
+			req := &providerRequest{
 				Body:    body.Bytes(),
 				Headers: http.Header{"Content-Type": []string{writer.FormDataContentType()}},
 				Model:   "gpt-image-2",

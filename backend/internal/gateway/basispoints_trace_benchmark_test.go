@@ -43,7 +43,7 @@ func BenchmarkBasispointsTraceForward(b *testing.B) {
 					for i := 0; i < b.N; i++ {
 						copy := *req
 						copy.Headers = req.Headers.Clone()
-						outcome, err := g.Forward(ctx, &copy)
+						outcome, err := g.serveHTTP(ctx, &copy)
 						if err != nil {
 							b.Fatal(err)
 						}

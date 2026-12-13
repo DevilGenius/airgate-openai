@@ -12,8 +12,8 @@ import (
 
 const promptUsagePolicyRejectionForTest = "Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
 
-func promptPolicyTestRequest(accountType, first, second, suffix string) *sdk.ForwardRequest {
-	return &sdk.ForwardRequest{
+func promptPolicyTestRequest(accountType, first, second, suffix string) *providerRequest {
+	return &providerRequest{
 		Account: &sdk.Account{Type: accountType},
 		Body: []byte(`{"model":"gpt-5.6-luna","input":[` +
 			`{"id":"rs_first","type":"reasoning","encrypted_content":"` + first + `","summary":[{"type":"summary_text","text":"keep first"}]},` +
@@ -63,7 +63,7 @@ func invalidEncryptedContentFailureOutcomeForTest(rejected string) sdk.ForwardOu
 	}
 }
 
-func preprocessPromptPolicyTestRequest(begin textHashBegin, req *sdk.ForwardRequest) encryptedContentHashSession {
+func preprocessPromptPolicyTestRequest(begin textHashBegin, req *providerRequest) encryptedContentHashSession {
 	session := begin.request.EncryptedContent()
 	req.Body = preprocessRequestBodyWithEncryptedContentState(
 		req.Body,

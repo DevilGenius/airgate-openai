@@ -11,19 +11,19 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
-type imageGenerator func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error)
+type imageGenerator func(context.Context, *providerRequest) (sdk.ForwardOutcome, error)
 
 type imageResult struct {
 	outcome    sdk.ForwardOutcome
 	err        error
 	panicValue any
-	request    *sdk.ForwardRequest
+	request    *providerRequest
 }
 
 // forwardImageResponse is the sole owner of the downstream Writer. Generators
 // receive an isolated request with no Writer and return a buffered REST result.
 // Text streams never enter this controller or pay for an extra channel/goroutine.
-func forwardImageResponse(ctx context.Context, req *sdk.ForwardRequest, generate imageGenerator) (sdk.ForwardOutcome, error) {
+func forwardImageResponse(ctx context.Context, req *providerRequest, generate imageGenerator) (sdk.ForwardOutcome, error) {
 	if !req.Stream || req.Writer == nil {
 		work := *req
 		work.Writer = nil
@@ -36,7 +36,7 @@ func forwardImageResponse(ctx context.Context, req *sdk.ForwardRequest, generate
 	return runImageResponse(ctx, req, generate, ticker.C)
 }
 
-func runImageResponse(ctx context.Context, req *sdk.ForwardRequest, generate imageGenerator, ticks <-chan time.Time) (sdk.ForwardOutcome, error) {
+func runImageResponse(ctx context.Context, req *providerRequest, generate imageGenerator, ticks <-chan time.Time) (sdk.ForwardOutcome, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	work := *req
@@ -95,7 +95,7 @@ func prepareImageSSEHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-cache")
 }
 
-func finishImageResponse(ctx context.Context, req *sdk.ForwardRequest, result imageResult, started bool) (sdk.ForwardOutcome, error) {
+func finishImageResponse(ctx context.Context, req *providerRequest, result imageResult, started bool) (sdk.ForwardOutcome, error) {
 	if result.panicValue != nil {
 		panic(result.panicValue)
 	}
@@ -133,7 +133,7 @@ func finishImageResponse(ctx context.Context, req *sdk.ForwardRequest, result im
 // Transfer normalized request fields back only after the worker has completed.
 // This preserves model rerouting/body normalization without sharing mutations
 // with a canceled request's finalization. The Writer always stays with its owner.
-func applyGeneratedImageRequest(req, generated *sdk.ForwardRequest) {
+func applyGeneratedImageRequest(req, generated *providerRequest) {
 	if generated == nil {
 		return
 	}

@@ -95,8 +95,8 @@ func TestAPIKeyRequestTraceAtSharedHTTPBoundary(t *testing.T) {
 	defer server.Close()
 	g := &OpenAIGateway{transportPool: NewTransportPool()}
 	defer g.transportPool.CloseIdle()
-	req := &sdk.ForwardRequest{TraceFinalError: true, Account: &sdk.Account{ID: 990, Credentials: map[string]string{"api_key": "test", "base_url": server.URL}}, Model: "gpt-test", Body: []byte(`{"model":"gpt-test","input":"full input","extension":{"keep":true}}`), Headers: http.Header{"Content-Type": {"application/json"}, "X-Airgate-Request-Path": {"/v1/responses"}}}
-	outcome, err := g.Forward(t.Context(), req)
+	req := &providerRequest{TraceFinalError: true, Account: &sdk.Account{ID: 990, Credentials: map[string]string{"api_key": "test", "base_url": server.URL}}, Model: "gpt-test", Body: []byte(`{"model":"gpt-test","input":"full input","extension":{"keep":true}}`), Headers: http.Header{"Content-Type": {"application/json"}, "X-Airgate-Request-Path": {"/v1/responses"}}}
+	outcome, err := g.serveHTTP(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}

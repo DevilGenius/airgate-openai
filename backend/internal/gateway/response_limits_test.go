@@ -89,7 +89,7 @@ func TestGatewayOversizedResponseIsTerminal(t *testing.T) {
 	defer server.Close()
 	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), transportPool: NewTransportPool()}
 	defer g.transportPool.CloseIdle()
-	outcome, err := g.Forward(context.Background(), &sdk.ForwardRequest{Account: &sdk.Account{ID: 321, Type: "apikey", Platform: "openai", Credentials: map[string]string{"api_key": "test", "base_url": server.URL}}, Model: "gpt-5", Body: []byte(`{"model":"gpt-5","messages":[]}`), Headers: http.Header{"X-Forwarded-Path": {"/v1/chat/completions"}, "X-Forwarded-Method": {"POST"}}})
+	outcome, err := g.serveHTTP(context.Background(), &providerRequest{Account: &sdk.Account{ID: 321, Type: "apikey", Platform: "openai", Credentials: map[string]string{"api_key": "test", "base_url": server.URL}}, Model: "gpt-5", Body: []byte(`{"model":"gpt-5","messages":[]}`), Headers: http.Header{"X-Forwarded-Path": {"/v1/chat/completions"}, "X-Forwarded-Method": {"POST"}}})
 	if !errors.Is(err, errResponseTooLarge) || outcome.Upstream.StatusCode != 502 || outcome.FailoverScope != sdk.FailoverScopeTerminal || requests.Load() != 1 {
 		t.Fatalf("oversized response = %v, status=%d scope=%s requests=%d", err, outcome.Upstream.StatusCode, outcome.FailoverScope, requests.Load())
 	}

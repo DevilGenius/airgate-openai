@@ -1,115 +1,61 @@
 package gateway
 
 import (
-	"context"
-	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
+	"github.com/DevilGenius/airgate-sdk/execution"
+	"github.com/tidwall/gjson"
 )
 
-func TestContextWindowCacheReportsConditionWithoutPolicy(t *testing.T) {
-	var hash runtimeHash
-	req := &sdk.ForwardRequest{Model: "client", Body: []byte(`{"model":"client","input":"hello"}`), Headers: http.Header{}, DispatchPlan: sdk.DispatchPlan{ClientModel: "client", WireModel: "small"}}
-	ctx := context.Background()
-	first, begin := hash.BeginRequest(ctx, req, http.MethodPost, "/v1/responses")
-	if begin.Outcome != nil {
-		t.Fatal("unexpected cache hit")
-	}
-	failure := sdk.ForwardOutcome{Kind: sdk.OutcomeClientError, Upstream: sdk.UpstreamResponse{StatusCode: 400, Body: []byte(`{"error":{"code":"context_too_large","message":"Your input exceeds the context window."}}`)}}
-	if finish := first.Finish(failure, nil); !finish.ContextWindowCached {
-		t.Fatal("overflow was not cached")
-	}
-	_, begin = hash.BeginRequest(ctx, req, http.MethodPost, "/v1/responses")
-	if begin.Outcome == nil || !begin.Outcome.RequestsModelFallback() {
-		t.Fatalf("missing condition: %+v", begin)
-	}
-	// Even a formerly-default long model is just another model to the plugin.
-	req.DispatchPlan.WireModel = "gpt-5.6-sol"
-	second, begin := hash.BeginRequest(ctx, req, http.MethodPost, "/v1/responses")
-	if begin.Outcome != nil {
-		t.Fatal("other wire model inherited cached overflow")
-	}
-	second.Finish(failure, nil)
-	_, begin = hash.BeginRequest(ctx, req, http.MethodPost, "/v1/responses")
-	if begin.Outcome == nil || !begin.Outcome.RequestsModelFallback() {
-		t.Fatal("plugin must report overflow regardless of Core policy")
-	}
-}
-
-func TestForwardContextOverflowCachesPerWireModel(t *testing.T) {
-	var attempts atomic.Int32
+func TestNativeSafetyCacheRequiresExplicitPolicyRejection(t *testing.T) {
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts.Add(1)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_too_large\",\"message\":\"Your input exceeds the context window.\"}}}\n\n")
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":"invalid_prompt"}}`)
 	}))
 	defer server.Close()
-	gateway := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), transportPool: NewTransportPool()}
-	defer gateway.transportPool.CloseIdle()
-	makeRequest := func(wire string) *sdk.ForwardRequest {
-		return &sdk.ForwardRequest{
-			Account: &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "test", "base_url": server.URL}},
-			Model:   "client", Body: []byte(`{"model":"client","input":"hello","stream":true}`),
-			Headers:      http.Header{"X-Forwarded-Path": {"/v1/responses"}, "Content-Type": {"application/json"}},
-			DispatchPlan: sdk.DispatchPlan{ClientModel: "client", WireModel: wire}, Stream: true, Writer: httptest.NewRecorder(),
+	g := &OpenAIGateway{}
+	req := nativeExecutionRequest(server.URL)
+	for i := 0; i < 2; i++ {
+		result, err := g.Execute(t.Context(), req, &nativeExecutionSink{})
+		if err != nil || result.Failure == nil || result.Failure.Class != execution.InvalidRequest || i == 1 && result.Evidence != execution.NotSent || calls.Load() != 1 {
+			t.Fatalf("attempt %d: %+v %v calls=%d", i, result, err, calls.Load())
 		}
 	}
-	ctx := sdk.WithLogger(context.Background(), gateway.logger)
-	for i, wire := range []string{"small", "small", "large", "large"} {
-		req := makeRequest(wire)
-		out, err := gateway.Forward(ctx, req)
-		if i%2 == 0 {
-			if !isContextWindowExceededForwardResult(out, err) || out.RequestsModelFallback() {
-				t.Fatalf("first attempt should return real upstream failure: %+v / %v", out, err)
-			}
-		} else {
-			if err != nil || !out.RequestsModelFallback() {
-				t.Fatalf("repeat should report cached overflow: %+v / %v", out, err)
-			}
-			if req.Writer.(*httptest.ResponseRecorder).Body.Len() != 0 {
-				t.Fatal("control outcome committed a stream")
-			}
-		}
-	}
-	if attempts.Load() != 2 {
-		t.Fatalf("upstream attempts=%d want 2", attempts.Load())
+	g.runtimeHash.SetState(runtimeHashState{})
+	_, _ = g.Execute(t.Context(), req, &nativeExecutionSink{})
+	if calls.Load() != 2 {
+		t.Fatal("disabled safety cache intercepted request")
 	}
 }
 
-func TestRequestRetryCacheDefaults(t *testing.T) {
-	if requestRetryCacheTTL != 24*time.Hour {
-		t.Fatalf("retry cache TTL = %s, want 24h", requestRetryCacheTTL)
-	}
-	if requestRetryCacheMaxEntries != 100_000 {
-		t.Fatalf("retry cache capacity = %d, want 100000", requestRetryCacheMaxEntries)
-	}
-}
-
-func TestRequestRetryCacheCapacity(t *testing.T) {
-	hashes := make([]uint64, requestRetryCacheMaxEntries+1)
-	for index := range hashes {
-		hashes[index] = uint64(index + 1)
-	}
-	var cache safetyRequestCache
-	now := time.Now()
-	cache.addHashesWithLimits(
-		hashes,
-		now,
-		requestRetryCacheTTL,
-		requestRetryCacheMaxEntries,
-	)
-	size, capacity := cache.statsWithCapacity(now, requestRetryCacheMaxEntries)
-	if capacity != requestRetryCacheMaxEntries {
-		t.Fatalf("retry cache capacity = %d, want %d", capacity, requestRetryCacheMaxEntries)
-	}
-	if size != requestRetryCacheMaxEntries {
-		t.Fatalf("retry cache size = %d, want capped at %d", size, requestRetryCacheMaxEntries)
+func TestRepeatedContextRejectionsAlwaysReachSelectedModel(t *testing.T) {
+	for _, body := range []string{`{"input":"hello"}`, compactV2TestBody} {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			data, _ := io.ReadAll(r.Body)
+			if gjson.GetBytes(data, "model").String() != "mapped" {
+				t.Error("plugin changed the selected model")
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"context_length_exceeded"}}`)
+		}))
+		t.Cleanup(server.Close)
+		g := &OpenAIGateway{}
+		req := nativeExecutionRequest(server.URL)
+		req.Protocol = "responses"
+		req.Input.Native.Body = []byte(body)
+		for i := 1; i <= 2; i++ {
+			result, err := g.Execute(t.Context(), req, &nativeExecutionSink{})
+			if err != nil || result.Evidence != execution.Rejected || result.Failure == nil || result.Failure.Class != execution.ContextExceeded || int(calls.Load()) != i {
+				t.Fatalf("send %d: %+v, %v calls=%d", i, result, err, calls.Load())
+			}
+		}
 	}
 }

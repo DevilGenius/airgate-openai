@@ -175,7 +175,7 @@ airgate-openai/
 │       │   ├── execution.go              # 原生执行能力声明及 API Key 执行
 │       │   ├── execution_oauth.go        # Codex OAuth 原生传输
 │       │   ├── execution_usage.go        # 原生用量解析
-│       │   ├── forward.go                # Forward 接口
+│       │   ├── execution.go              # Describe / Execute 单次执行
 │       │   ├── request.go                # 请求检测、URL 构建、预处理
 │       │   ├── stream.go                 # SSE 流式响应处理
 │       │   ├── ws.go / ws_handler.go     # WebSocket 连接与事件解析

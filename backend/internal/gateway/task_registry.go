@@ -16,7 +16,7 @@ type TaskHandler interface {
 	// BuildInput 从转发请求中提取纯业务参数和展示属性。
 	// input 只含业务字段（prompt/size/quality 等），不含路由元数据。
 	// attributes 是少量字符串化展示/筛选维度。
-	BuildInput(req *sdk.ForwardRequest, reqPath string) (input map[string]any, attributes map[string]string, err error)
+	BuildInput(req *providerRequest, reqPath string) (input map[string]any, attributes map[string]string, err error)
 
 	// Execute 执行任务业务逻辑。通过 rt 报告进度和结果，不直接操作状态机。
 	Execute(ctx context.Context, g *OpenAIGateway, task sdk.HostTask, rt *TaskRuntime) error

@@ -155,8 +155,7 @@ var registry = map[string]Spec{
 	// "gpt-5.2": std("GPT 5.2", 272000, 128000, 1.75, 0.175, 14.0),
 
 	// ── 图像生成：标准成本按 token 计，分组图片固定单价由 Core 替代最终计费 ──
-	// 上游把 gpt-image-2.5 拆成 sunburst / flare 两个变体；裸名 gpt-image-2.5 由
-	// 裸名别名由平台 DispatchDSL 处理，定价表不参与路由。
+	// 模型别名由 Core 路由配置决定，定价表不参与路由。
 	// 图像条目计费口径一致（input 5 / cached 0.5 / output 30 / 每张 $0.20），调价只改这里。
 	"gpt-image-2":            imgSpec("GPT Image 2", 5.0, 0.5, 30.0, 0.20),
 	"gpt-image-2.5-sunburst": imgSpec("GPT Image 2.5 Sunburst", 5.0, 0.5, 30.0, 0.20),

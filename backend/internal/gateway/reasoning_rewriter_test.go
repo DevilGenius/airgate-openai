@@ -9,7 +9,6 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/basispoints"
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 func TestReasoningRewriteAtOAuthAndBASBoundaries(t *testing.T) {
@@ -46,7 +45,7 @@ func TestReasoningRewriteAtOAuthAndBASBoundaries(t *testing.T) {
 			if err != nil || gjson.GetBytes(httpBody, "reasoning.effort").String() != tc.oauth {
 				t.Fatalf("native HTTP effort: %s / %v", httpBody, err)
 			}
-			wsBody, err := (&OpenAIGateway{}).buildWSRequest(&sdk.ForwardRequest{Body: body, Model: tc.model}, openAISessionResolution{})
+			wsBody, err := (&OpenAIGateway{}).buildWSRequest(&providerRequest{Body: body, Model: tc.model}, openAISessionResolution{})
 			if err != nil || gjson.GetBytes(wsBody, "reasoning.effort").String() != tc.oauth {
 				t.Fatalf("native WS effort: %s / %v", wsBody, err)
 			}

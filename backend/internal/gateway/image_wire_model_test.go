@@ -18,27 +18,27 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
-func newImageRerouteGateway() *OpenAIGateway {
+func newImageWireGateway() *OpenAIGateway {
 	return &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
-func imageRerouteRequest(body []byte, contentType string) *sdk.ForwardRequest {
+func imageWireRequest(body []byte, contentType string) *providerRequest {
 	headers := http.Header{}
 	headers.Set("X-Forwarded-Path", "/v1/images/generations")
 	headers.Set("X-Forwarded-Method", http.MethodPost)
 	headers.Set("X-Airgate-Operation-Images-Generate", "true")
 	headers.Set("Content-Type", contentType)
-	return &sdk.ForwardRequest{
-		Account:      &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "sk-test"}},
-		Model:        "gpt-image-2.5-sunburst",
-		DispatchPlan: sdk.DispatchPlan{ClientModel: "gpt-image-2.5", SchedulingModel: "gpt-image-2.5-sunburst", WireModel: "gpt-image-2.5-sunburst"},
-		Body:         body,
-		Headers:      headers,
+	return &providerRequest{
+		Account:     &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "sk-test"}},
+		Model:       "gpt-image-2.5-sunburst",
+		ClientModel: "gpt-image-2.5",
+		Body:        body,
+		Headers:     headers,
 	}
 }
 
-// 客户端请求裸名 gpt-image-2.5 时，API Key 直通链路必须把上游模型、请求体与计费模型都改成 sunburst。
-func TestForwardHTTPAppliesImageDispatchPlanForAPIKeyAccount(t *testing.T) {
+// Core 指定的物理模型必须与上游请求和计量一致。
+func TestAPIKeyUsesSelectedImageModel(t *testing.T) {
 	var upstreamModels []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -48,8 +48,8 @@ func TestForwardHTTPAppliesImageDispatchPlanForAPIKeyAccount(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	g := newImageRerouteGateway()
-	req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
+	g := newImageWireGateway()
+	req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
 	req.Account.Credentials["base_url"] = srv.URL
 
 	outcome, err := g.forwardHTTP(context.Background(), req)
@@ -75,7 +75,7 @@ func TestForwardHTTPAppliesImageDispatchPlanForAPIKeyAccount(t *testing.T) {
 
 func TestApplyImageWireModelRewritesBodies(t *testing.T) {
 	t.Run("json body", func(t *testing.T) {
-		req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba"}`), "application/json")
+		req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba"}`), "application/json")
 		req.Headers.Set("Content-Length", fmt.Sprint(len(req.Body)))
 
 		if err := applyImageWireModel(req); err != nil {
@@ -115,7 +115,7 @@ func TestApplyImageWireModelRewritesBodies(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close writer: %v", err)
 		}
-		req := imageRerouteRequest(buf.Bytes(), writer.FormDataContentType())
+		req := imageWireRequest(buf.Bytes(), writer.FormDataContentType())
 
 		if err := applyImageWireModel(req); err != nil {
 			t.Fatalf("applyImageWireModel error = %v", err)
@@ -156,74 +156,25 @@ func readMultipartFields(t *testing.T, body []byte, contentType string) map[stri
 	return fields
 }
 
-func TestApplyImageWireModelScopes(t *testing.T) {
-	cases := []struct {
-		name  string
-		model string
-		want  string
-	}{
-		{
-			name:  "bare 2.5",
-			model: "gpt-image-2.5",
-			want:  "gpt-image-2.5-sunburst",
-		},
-		{
-			name:  "case and spaces",
-			model: " GPT-Image-2.5 ",
-			want:  "gpt-image-2.5-sunburst",
-		},
-		{
-			name:  "flare stays",
-			model: "gpt-image-2.5-flare",
-			want:  "gpt-image-2.5-flare",
-		},
-		{
-			name:  "sunburst stays",
-			model: "gpt-image-2.5-sunburst",
-			want:  "gpt-image-2.5-sunburst",
-		},
-		{
-			name:  "gpt-image-2 stays",
-			model: "gpt-image-2",
-			want:  "gpt-image-2",
-		},
-		{
-			name:  "unknown image model stays",
-			model: "gpt-image-9",
-			want:  "gpt-image-9",
-		},
-		{
-			name:  "empty stays",
-			model: "",
-		},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba"}`), "application/json")
-			req.Model = test.model
-			req.DispatchPlan = sdk.DispatchPlan{WireModel: test.want}
-			before := string(req.Body)
-			if test.want == "" {
-				if err := applyImageWireModel(req); err == nil {
-					t.Fatal("missing model must fail")
-				}
-				return
+func TestImageWireModelIsNeverRemapped(t *testing.T) {
+	for _, model := range []string{"gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2", "gpt-image-9", ""} {
+		req := imageWireRequest([]byte(`{"model":"client-alias","prompt":"test"}`), "application/json")
+		req.Model = model
+		before := string(req.Body)
+		err := applyImageWireModel(req)
+		if model == "" {
+			if err == nil || string(req.Body) != before {
+				t.Fatal("missing model must fail without mutating input")
 			}
-
-			if err := applyImageWireModel(req); err != nil {
-				t.Fatalf("applyImageWireModel error = %v", err)
-			}
-			if req.Model != test.want {
-				t.Fatalf("req.Model = %q, want %q", req.Model, test.want)
-			}
-			if test.want == "" && string(req.Body) != before {
-				t.Fatalf("body must stay untouched, got %s", req.Body)
-			}
-		})
+			continue
+		}
+		if err != nil || req.Model != model || gjson.GetBytes(req.Body, "model").String() != model {
+			t.Fatalf("selected %q: %s %v", model, req.Body, err)
+		}
 	}
 }
 
-// Core 显式配置的 wire model 优先于插件内的重路由表，且 body 与最终模型保持一致。
+// 上游请求只使用已选模型，不从请求体推断替代模型。
 func TestForwardHTTPKeepsCoreWireModelPrecedence(t *testing.T) {
 	var upstreamModels []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,11 +185,10 @@ func TestForwardHTTPKeepsCoreWireModelPrecedence(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	g := newImageRerouteGateway()
-	req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
+	g := newImageWireGateway()
+	req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
 	req.Account.Credentials["base_url"] = srv.URL
-	req.DispatchPlan.ClientModel = "gpt-image-2.5"
-	req.DispatchPlan.WireModel = "gpt-image-2.5-flare"
+	req.Model = "gpt-image-2.5-flare"
 
 	outcome, err := g.forwardHTTP(context.Background(), req)
 	if err != nil {
@@ -257,7 +207,7 @@ func TestForwardHTTPKeepsCoreWireModelPrecedence(t *testing.T) {
 
 // 异步图片任务：任务元数据里记录的模型也必须是重路由后的名字。
 func TestBuildImageTaskInputUsesSelectedModel(t *testing.T) {
-	req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
+	req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"1024x1024"}`), "application/json")
 
 	input, attributes, err := buildImageTaskInput(req, "/v1/images/generations", false)
 	if err != nil {
@@ -272,8 +222,8 @@ func TestBuildImageTaskInputUsesSelectedModel(t *testing.T) {
 }
 
 // 单张 1K/2K/4K 分档计价的输入是 usage 元数据（Core 只按 size + count 判档，与模型名无关），
-// 重路由后的 gpt-image-2.5 请求同样要写全这些元数据，否则会掉回 token 计费。
-func TestReroutedImageModelKeepsPerImageTierMetadata(t *testing.T) {
+// 显式指定的图片模型同样要写全这些元数据。
+func TestSelectedImageModelKeepsPerImageTierMetadata(t *testing.T) {
 	var upstreamBodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -283,9 +233,9 @@ func TestReroutedImageModelKeepsPerImageTierMetadata(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	g := newImageRerouteGateway()
+	g := newImageWireGateway()
 	// 2048x2048 落在 2K 档（$0.20/张）。
-	req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"2048x2048"}`), "application/json")
+	req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba","n":1,"size":"2048x2048"}`), "application/json")
 	req.Account.Credentials["base_url"] = srv.URL
 
 	outcome, err := g.forwardHTTP(context.Background(), req)
@@ -315,7 +265,7 @@ func TestReroutedImageModelKeepsPerImageTierMetadata(t *testing.T) {
 
 // 非图片请求不经过图片模块的预处理。
 func TestPrepareAPIKeyImageRequestSkipsNonImagePaths(t *testing.T) {
-	req := imageRerouteRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba"}`), "application/json")
+	req := imageWireRequest([]byte(`{"model":"gpt-image-2.5","prompt":"a shiba"}`), "application/json")
 	req.Headers.Set("X-Forwarded-Path", "/v1/chat/completions")
 	before := string(req.Body)
 
@@ -332,9 +282,9 @@ func TestPrepareAPIKeyImageRequestSkipsNonImagePaths(t *testing.T) {
 }
 
 func TestAsyncImagePreservesClientModelForCoreDecision(t *testing.T) {
-	req := imageRerouteRequest([]byte(`{"model":"client-alias","prompt":"test"}`), "application/json")
+	req := imageWireRequest([]byte(`{"model":"client-alias","prompt":"test"}`), "application/json")
 	req.Model = "selected-wire"
-	req.DispatchPlan = sdk.DispatchPlan{ClientModel: "client-alias", SchedulingModel: "image-pool", WireModel: "selected-wire"}
+	req.ClientModel = "client-alias"
 	input, attributes, err := buildImageTaskInput(req, "/v1/images/generations", false)
 	if err != nil {
 		t.Fatal(err)

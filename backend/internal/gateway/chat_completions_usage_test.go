@@ -131,12 +131,12 @@ func TestForwardAPIKeyChatStreamPreservesClientRequestedUsageChunk(t *testing.T)
 	}
 }
 
-func chatCompletionsUsageForwardRequest(baseURL string, writer http.ResponseWriter, includeUsage bool) *sdk.ForwardRequest {
+func chatCompletionsUsageForwardRequest(baseURL string, writer http.ResponseWriter, includeUsage bool) *providerRequest {
 	body := `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"stream":true}`
 	if includeUsage {
 		body = `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`
 	}
-	return &sdk.ForwardRequest{
+	return &providerRequest{
 		Account: &sdk.Account{
 			ID: 1,
 			Credentials: map[string]string{

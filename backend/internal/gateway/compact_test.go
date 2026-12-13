@@ -36,7 +36,7 @@ func TestCompactionV2APIKeyStreamingRoundTrip(t *testing.T) {
 			}))
 			defer server.Close()
 			recorder := httptest.NewRecorder()
-			req := &sdk.ForwardRequest{
+			req := &providerRequest{
 				Account: &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "test", "base_url": server.URL}},
 				Body:    []byte(compactV2TestBody), Model: "gpt-5.6-sol", Stream: true, Writer: recorder,
 				Headers: http.Header{"X-Forwarded-Path": {path}, codexBetaFeaturesHeader: {"other_feature"}},
@@ -74,7 +74,7 @@ func TestCompactionV2OAuthRequestAndReplay(t *testing.T) {
 		compactV2TestBody,
 		`{"type":"response.create","model":"gpt-5.6-sol","input":[{"type":"compaction","encrypted_content":"opaque-test-content"},{"role":"user","content":"Continue"},{"type":"compaction_trigger"}]}`,
 	} {
-		req := &sdk.ForwardRequest{Account: account, Model: "gpt-5.6-sol", Body: []byte(body), Headers: http.Header{}}
+		req := &providerRequest{Account: account, Model: "gpt-5.6-sol", Body: []byte(body), Headers: http.Header{}}
 		wire, err := gateway.buildWSRequest(req, openAISessionResolution{})
 		if err != nil {
 			t.Fatal(err)
@@ -122,7 +122,7 @@ func TestCompactionV2RoutesOnly(t *testing.T) {
 			}
 		}
 	}
-	req := &sdk.ForwardRequest{Body: []byte(compactV2TestBody)}
+	req := &providerRequest{Body: []byte(compactV2TestBody)}
 	if _, ok := textRequestHash(req, http.MethodPost, "/v1/responses"); ok {
 		t.Fatal("compaction entered text request cache")
 	}

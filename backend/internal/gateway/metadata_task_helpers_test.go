@@ -18,7 +18,7 @@ type testTaskHandler struct {
 
 func (h testTaskHandler) Type() string { return h.taskType }
 
-func (h testTaskHandler) BuildInput(*sdk.ForwardRequest, string) (map[string]any, map[string]string, error) {
+func (h testTaskHandler) BuildInput(*providerRequest, string) (map[string]any, map[string]string, error) {
 	return map[string]any{"ok": true}, map[string]string{"kind": "test"}, nil
 }
 
@@ -92,24 +92,6 @@ func TestBuildPluginInfoAndRoutes(t *testing.T) {
 	if !strings.Contains(info.Metadata["account_import.v1"], "refresh_token") {
 		t.Fatal("expected refresh_token account import format")
 	}
-	if len(info.DispatchDSL.Rules) == 0 {
-		t.Fatal("expected dispatch rules")
-	}
-	var responsesRule *sdk.DispatchRule
-	for i := range info.DispatchDSL.Rules {
-		switch info.DispatchDSL.Rules[i].ID {
-		case "responses-default":
-			responsesRule = &info.DispatchDSL.Rules[i]
-		}
-	}
-	if responsesRule == nil {
-		t.Fatal("expected responses-default dispatch rule")
-	}
-	if len(responsesRule.Candidates) != 1 ||
-		responsesRule.Candidates[0].Scheduling != "${model}" ||
-		responsesRule.Candidates[0].Wire != "${model}" {
-		t.Fatalf("responses candidates = %#v, want identity only", responsesRule.Candidates)
-	}
 
 	caps := map[sdk.Capability]bool{}
 	for _, cap := range info.Capabilities {
@@ -141,28 +123,6 @@ func TestBuildPluginInfoAndRoutes(t *testing.T) {
 		if !seen[key] {
 			t.Fatalf("route %q missing", key)
 		}
-	}
-}
-
-func TestLongContextModelConfiguration(t *testing.T) {
-	t.Setenv(longContextModelEnv, "")
-	if got := configuredLongContextModel(); got != "gpt-5.6-sol" {
-		t.Fatalf("configuredLongContextModel() = %q, want gpt-5.6-sol", got)
-	}
-
-	t.Setenv(longContextModelEnv, "openai/gpt-long")
-	if got := configuredLongContextModel(); got != "gpt-long" {
-		t.Fatalf("configuredLongContextModel() = %q, want gpt-long", got)
-	}
-
-	t.Setenv(longContextModelEnv, "router@openai/gpt-next-long")
-	if got := configuredLongContextModel(); got != "gpt-next-long" {
-		t.Fatalf("configuredLongContextModel() = %q, want gpt-next-long", got)
-	}
-
-	t.Setenv(longContextModelEnv, "router@openai/")
-	if got := configuredLongContextModel(); got != defaultLongContextModel {
-		t.Fatalf("invalid long-context mapping = %q, want default %q", got, defaultLongContextModel)
 	}
 }
 
@@ -260,15 +220,15 @@ func TestTaskRunnerHelpers(t *testing.T) {
 		t.Fatal("non-true task execution header should not be detected")
 	}
 
-	req := &sdk.ForwardRequest{Headers: http.Header{"X-Forwarded-Query": []string{"task_id= public-123 "}}}
+	req := &providerRequest{Headers: http.Header{"X-Forwarded-Query": []string{"task_id= public-123 "}}}
 	if got := imageTaskIDFromRequest(req); got != "public-123" {
 		t.Fatalf("task ID from query = %q", got)
 	}
-	req = &sdk.ForwardRequest{Body: []byte(`{"task_id":123}`)}
+	req = &providerRequest{Body: []byte(`{"task_id":123}`)}
 	if got := imageTaskIDFromRequest(req); got != "123" {
 		t.Fatalf("task ID from JSON number = %q", got)
 	}
-	req = &sdk.ForwardRequest{Body: []byte(`not json`)}
+	req = &providerRequest{Body: []byte(`not json`)}
 	if got := imageTaskIDFromRequest(req); got != "" {
 		t.Fatalf("invalid body task ID = %q", got)
 	}

@@ -32,7 +32,7 @@ func textSafetyHashFromContext(ctx context.Context) (uint64, bool) {
 
 func (g *OpenAIGateway) checkTextSafetyRequest(
 	ctx context.Context,
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	method, path string,
 ) (context.Context, *sdk.ForwardOutcome) {
 	g.runtimeHash.initialize()
@@ -116,7 +116,7 @@ func imageSafetyRequestHashFromContext(ctx context.Context) (uint64, bool) {
 
 func (g *OpenAIGateway) checkImageSafetyRequest(
 	ctx context.Context,
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	method, path string,
 ) (context.Context, *sdk.ForwardOutcome) {
 	g.runtimeHash.initialize()

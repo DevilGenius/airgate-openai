@@ -59,7 +59,11 @@ func nativeContextRejected(data []byte) bool {
 	if problem.Type != "" && problem.Type != "invalid_request_error" {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(problem.Code)) {
+	return explicitContextCode(problem.Code)
+}
+
+func explicitContextCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "context_length_exceeded", "context_window_exceeded", "context_too_large", "context_exceeded", "input_too_long":
 		return true
 	}
@@ -79,6 +83,9 @@ func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bo
 	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	if err != nil {
 		return result
+	}
+	if response.Request != nil && response.StatusCode >= 400 && response.StatusCode < 500 {
+		cacheNativeSafetyRejection(response.Request.Context(), body)
 	}
 	switch response.StatusCode {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:

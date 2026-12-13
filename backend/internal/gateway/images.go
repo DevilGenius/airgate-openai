@@ -1319,12 +1319,12 @@ func cleanImageConstraintValue(value string) string {
 }
 
 // prepareAPIKeyImageRequest 是 API Key 直通路径上图片请求的唯一预处理入口，按顺序做三件事：
-//  1. 模型重路由（裸名 gpt-image-2.5 → gpt-image-2.5-sunburst），必须在解析/重建 body 之前；
+//  1. 写入 Core 选择的上游模型，必须在解析/重建 body 之前；
 //  2. body 归一化：/v1/images/edits 的 JSON 转 multipart、剥离 stream / partial_images；
 //  3. 解析响应计费选项（size / quality 等）。
 //
 // 非图片请求直接返回零值选项，不做任何改写。
-func prepareAPIKeyImageRequest(ctx context.Context, req *sdk.ForwardRequest, reqPath string) (imagesResponseOptions, error) {
+func prepareAPIKeyImageRequest(ctx context.Context, req *providerRequest, reqPath string) (imagesResponseOptions, error) {
 	isImageEdit := isImagesEditRequest(reqPath)
 	opts := imagesResponseOptions{IsEdit: isImageEdit}
 	if req == nil || !isImagesRequest(reqPath) {
@@ -1859,17 +1859,17 @@ func (e imagesInputTokenEstimate) Total() int {
 //
 // 只在 OAuth 账号处理 /v1/images/generations 时使用；API Key 账号继续走原生
 // REST 通道（见 handleImagesResponse）。
-func (g *OpenAIGateway) forwardImagesViaResponsesTool(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardImagesViaResponsesTool(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	return g.forwardImagesViaResponsesToolWithURL(ctx, req, ChatGPTWSURL)
 }
 
-func (g *OpenAIGateway) forwardImagesViaResponsesToolWithURL(ctx context.Context, req *sdk.ForwardRequest, targetURL string) (sdk.ForwardOutcome, error) {
-	return forwardImageResponse(ctx, req, func(ctx context.Context, work *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardImagesViaResponsesToolWithURL(ctx context.Context, req *providerRequest, targetURL string) (sdk.ForwardOutcome, error) {
+	return forwardImageResponse(ctx, req, func(ctx context.Context, work *providerRequest) (sdk.ForwardOutcome, error) {
 		return g.generateImagesViaResponsesTool(ctx, work, targetURL)
 	})
 }
 
-func (g *OpenAIGateway) generateImagesViaResponsesTool(ctx context.Context, req *sdk.ForwardRequest, targetURL string) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) generateImagesViaResponsesTool(ctx context.Context, req *providerRequest, targetURL string) (sdk.ForwardOutcome, error) {
 	start := time.Now()
 	account := req.Account
 

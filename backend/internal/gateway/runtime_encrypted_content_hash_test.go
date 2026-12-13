@@ -16,8 +16,8 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
-func encryptedContentRetryTestRequest(ciphertext, suffix string) *sdk.ForwardRequest {
-	return &sdk.ForwardRequest{
+func encryptedContentRetryTestRequest(ciphertext, suffix string) *providerRequest {
+	return &providerRequest{
 		Body: []byte(`{"model":"gpt-5.4","input":[` +
 			`{"id":"rs_retry","type":"reasoning","encrypted_content":"` + ciphertext + `","summary":[]},` +
 			`{"type":"message","role":"user","content":[{"type":"input_text","text":"continue` + suffix + `"}]}` +
@@ -28,7 +28,7 @@ func encryptedContentRetryTestRequest(ciphertext, suffix string) *sdk.ForwardReq
 	}
 }
 
-func preprocessEncryptedContentRetryTestRequest(gateway *OpenAIGateway, req *sdk.ForwardRequest) *encryptedContentRetryRequestState {
+func preprocessEncryptedContentRetryTestRequest(gateway *OpenAIGateway, req *providerRequest) *encryptedContentRetryRequestState {
 	state := gateway.newEncryptedContentRetryRequestState()
 	req.Body = preprocessRequestBodyWithEncryptedContentState(
 		req.Body,
@@ -61,7 +61,7 @@ func TestSafetyRejectionRetryMatchesCiphertextAcrossBodyChanges(t *testing.T) {
 		t.Fatal("Prompt rejection should cache the ciphertext hash")
 	}
 
-	retry := &sdk.ForwardRequest{Body: []byte(`{"model":"gpt-5.4","input":[` +
+	retry := &providerRequest{Body: []byte(`{"model":"gpt-5.4","input":[` +
 		`{"id":"rs_rejected","type":"reasoning","encrypted_content":"` + rejected + `","summary":[]},` +
 		`{"id":"rs_fresh","type":"reasoning","encrypted_content":"` + fresh + `","summary":[]},` +
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"continue with newly added text"}]}` +
@@ -93,7 +93,7 @@ func TestSafetyRejectionCachesOnlyReasoningCiphertextStrings(t *testing.T) {
 		[]byte(`{"input":[{"type":"reasoning","encrypted_content":null},{"type":"reasoning","encrypted_content":123}]}`),
 		[]byte(`{"input":[{"type":"compaction","encrypted_content":"` + validGPTReasoningEncryptedContentForTest() + `"}]}`),
 	} {
-		req := &sdk.ForwardRequest{Body: body, Model: "gpt-5.4"}
+		req := &providerRequest{Body: body, Model: "gpt-5.4"}
 		state := preprocessEncryptedContentRetryTestRequest(gateway, req)
 		if state.CacheViolation(explicitUpstreamError{Code: promptUsagePolicyErrorCode}) {
 			t.Fatalf("invalid or non-reasoning encrypted content was cached: %s", body)
@@ -158,11 +158,10 @@ func TestForwardInvalidEncryptedContentReturnsClientError(t *testing.T) {
 				}}
 				req.Body = append([]byte(`{"previous_response_id":"resp_previous",`), req.Body[1:]...)
 				req.Headers.Set("X-Forwarded-Path", "/v1/responses")
-				req.DispatchPlan = sdk.DispatchPlan{SchedulingModel: req.Model, WireModel: req.Model}
 				req.Stream = tc.eventType != ""
 				req.Writer = writer
 
-				outcome, err := gateway.Forward(ctx, req)
+				outcome, err := gateway.serveHTTP(ctx, req)
 				if err != nil {
 					t.Fatalf("verification failure returned transport error: %v", err)
 				}

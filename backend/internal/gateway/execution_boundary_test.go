@@ -18,7 +18,7 @@ func TestOpenAIHasNoMessagesIngress(t *testing.T) {
 		if isOpenAIRoute(path) {
 			t.Fatal(path)
 		}
-		req := &sdk.ForwardRequest{Headers: http.Header{"X-Forwarded-Path": {path}}, Body: []byte(`{"messages":[]}`), Account: &sdk.Account{}}
+		req := &providerRequest{Headers: http.Header{"X-Forwarded-Path": {path}}, Body: []byte(`{"messages":[]}`), Account: &sdk.Account{}}
 		out, err := g.forwardHTTP(t.Context(), req)
 		if err != nil || out.Kind != sdk.OutcomeClientError || out.Upstream.StatusCode != http.StatusNotFound {
 			t.Fatal(path, out, err)

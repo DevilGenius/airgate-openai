@@ -237,7 +237,7 @@ func wrapAsResponsesAPIWithTier(body []byte, model string, reqServiceTierOverrid
 	return ensureResponsesDefaultsWithTier(body, reqServiceTierOverride), nil
 }
 
-// Both Forward and native execution strip these top-level fields only for Codex.
+// These top-level fields are stripped only for Codex transports.
 var codexUnsupportedFields = []string{
 	"context_management",
 	"truncation",

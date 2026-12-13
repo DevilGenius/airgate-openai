@@ -60,7 +60,7 @@ func TestOperationPolicyHelpers(t *testing.T) {
 		t.Fatal("nil request should not be denied")
 	}
 
-	req := &sdk.ForwardRequest{Headers: http.Header{}, Body: []byte(`{"tools":[{"type":"image_generation"}]}`)}
+	req := &providerRequest{Headers: http.Header{}, Body: []byte(`{"tools":[{"type":"image_generation"}]}`)}
 	outcome, denied := enforceOperationPolicies(req, "/v1/images/generations?x=1")
 	if !denied || outcome.Kind != sdk.OutcomeClientError || outcome.Upstream.StatusCode != http.StatusForbidden {
 		t.Fatalf("image generation denied outcome = %#v denied=%v", outcome, denied)

@@ -2,29 +2,26 @@ package gateway
 
 import "testing"
 
-func TestModelPolicyDSLDeclaresAliasesAndFallbacks(t *testing.T) {
-	t.Setenv(longContextModelEnv, "gpt-long-configured")
-	rules := openAIDispatchDSL().Rules
-	found := map[string]bool{}
-	for _, rule := range rules {
-		found[rule.ID] = true
-		switch rule.ID {
-		case "images-generate-sunburst", "images-edit-sunburst":
-			if len(rule.When.Models) != 1 || rule.When.Models[0] != "gpt-image-2.5" || len(rule.Candidates) != 1 || rule.Candidates[0].Wire != "gpt-image-2.5-sunburst" || rule.Gate.RequiredOperation == "" || rule.TimeoutProfile != "image" {
-				t.Fatalf("incomplete image alias decision: %+v", rule)
-			}
-		case "responses-default", "chat-completions":
-			if rule.Candidates[0].Wire != "${model}" || rule.ContextWindowFallback != "gpt-long-configured" {
-				t.Fatalf("invalid identity/fallback: %+v", rule)
-			}
-		}
-		if rule.Operation == "messages.generate" {
-			t.Fatalf("unexpected foreign dispatch rule: %+v", rule)
-		}
+func TestDispatchOnlyDescribesOperations(t *testing.T) {
+	rules := BuildPluginInfo().DispatchDSL.Rules
+	if len(rules) != 4 {
+		t.Fatal("unexpected dispatch rules", rules)
 	}
-	for _, id := range []string{"images-generate-sunburst", "images-edit-sunburst", "responses-default", "chat-completions"} {
-		if !found[id] {
-			t.Fatalf("missing rule %s", id)
+	operations := map[string]string{
+		"images-generate": "images.generate", "images-edit": "images.edit",
+		"responses-default": "chat.generate", "chat-completions": "chat.generate",
+	}
+	for _, rule := range rules {
+		if operation, ok := operations[rule.ID]; !ok || operation != rule.Operation {
+			t.Fatalf("unexpected operation: %+v", rule)
+		}
+		delete(operations, rule.ID)
+		if len(rule.When.Models) != 0 || len(rule.Candidates) != 1 ||
+			rule.Candidates[0].Scheduling != "${model}" || rule.Candidates[0].Wire != "${model}" {
+			t.Fatalf("gateway selected a model: %+v", rule)
+		}
+		if rule.Operation != "chat.generate" && (rule.Gate.RequiredOperation != rule.Operation || rule.Gate.Status != 403 || rule.TimeoutProfile != "image") {
+			t.Fatalf("missing image gate or timeout: %+v", rule)
 		}
 	}
 }

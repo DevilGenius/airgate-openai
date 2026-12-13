@@ -57,7 +57,7 @@ func (h *enabledImageHash) stats(now time.Time) (size, capacity int) {
 }
 
 func (r *enabledImageHashRequest) Check(
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	method, path string,
 ) *sdk.ForwardOutcome {
 	if r == nil || r.hash == nil {
@@ -92,7 +92,7 @@ func (r *enabledImageHashRequest) Finish(outcome sdk.ForwardOutcome) bool {
 	return true
 }
 
-func imageSafetyRequestHash(req *sdk.ForwardRequest, method, path string) (uint64, bool) {
+func imageSafetyRequestHash(req *providerRequest, method, path string) (uint64, bool) {
 	if req == nil || !isImagesRequest(path) {
 		return 0, false
 	}
@@ -189,7 +189,7 @@ func writeXXH3HashUint64(dst *xxh3.Hasher, value uint64) {
 	_, _ = dst.Write(encoded[:])
 }
 
-func imageSafetyRequestHashHex(req *sdk.ForwardRequest, method, path string) string {
+func imageSafetyRequestHashHex(req *providerRequest, method, path string) string {
 	hash, ok := imageSafetyRequestHash(req, method, path)
 	if !ok {
 		return ""

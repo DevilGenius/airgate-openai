@@ -328,7 +328,7 @@ func classifyResponsesError(errType, errCode, msg string) *responsesFailureError
 			Code:    "function_call_output_without_call",
 			Message: msg,
 		}
-	case isContextTooLargeError(errType, errCode, msg):
+	case explicitContextCode(errCode) || isContextTooLargeError(errType, errCode, msg):
 		return &responsesFailureError{
 			Kind:       responsesFailureKindClient,
 			StatusCode: contextTooLargeStatus(errType, errCode, msg),

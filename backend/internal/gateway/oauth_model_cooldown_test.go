@@ -93,9 +93,9 @@ func TestApplyOAuthModelEntitlementCooldown(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			tracker := &oauthModelEntitlementBackoffTracker{}
-			req := &sdk.ForwardRequest{
-				Account:      &sdk.Account{ID: 1, Credentials: test.credentials},
-				DispatchPlan: sdk.DispatchPlan{SchedulingModel: "gpt-5.6-sol"},
+			req := &providerRequest{
+				Account: &sdk.Account{ID: 1, Credentials: test.credentials},
+				Model:   "gpt-5.6-sol",
 			}
 			got, applied := tracker.apply(req, test.outcome)
 			if applied != test.wantApplied {
@@ -129,12 +129,12 @@ func TestApplyOAuthModelEntitlementCooldown(t *testing.T) {
 func TestOAuthModelEntitlementBackoffSequenceAndSuccessReset(t *testing.T) {
 	const message = "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."
 	tracker := &oauthModelEntitlementBackoffTracker{}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Account: &sdk.Account{
 			ID:          1,
 			Credentials: map[string]string{"access_token": "oauth-token"},
 		},
-		DispatchPlan: sdk.DispatchPlan{SchedulingModel: "gpt-5.6-sol"},
+		Model: "gpt-5.6-sol",
 	}
 	unsupported := sdk.ForwardOutcome{
 		Kind:   sdk.OutcomeClientError,
@@ -171,13 +171,13 @@ func TestOAuthModelEntitlementBackoffIsolatedByAccountAndModel(t *testing.T) {
 	const message = "The model is not supported when using Codex with a ChatGPT account."
 	tracker := &oauthModelEntitlementBackoffTracker{}
 	unsupported := sdk.ForwardOutcome{Kind: sdk.OutcomeClientError, Reason: message}
-	request := func(accountID int64, model string) *sdk.ForwardRequest {
-		return &sdk.ForwardRequest{
+	request := func(accountID int64, model string) *providerRequest {
+		return &providerRequest{
 			Account: &sdk.Account{
 				ID:          accountID,
 				Credentials: map[string]string{"access_token": "oauth-token"},
 			},
-			DispatchPlan: sdk.DispatchPlan{SchedulingModel: model},
+			Model: model,
 		}
 	}
 

@@ -17,8 +17,6 @@ import (
 const (
 	textSafetyRequestCacheTTL        = defaultSafetyRequestCacheTTL
 	textSafetyRequestCacheMaxEntries = defaultSafetyRequestCacheMaxEntries
-	requestRetryCacheTTL             = 24 * time.Hour
-	requestRetryCacheMaxEntries      = 100_000
 	textRequestHashDomain            = "airgate:text-request:xxh3-64:v1"
 	textSafetyRequestHashDomain      = "airgate:text-safety-request:xxh3-64:v1"
 	textPromptHashDomain             = "airgate:text-prompt:xxh3-64:v1"
@@ -37,23 +35,20 @@ type enabledTextHash struct {
 	textSafety       safetyRequestCache
 	cyberSafety      safetyRequestCache
 	promptSafety     safetyRequestCache
-	requestRetry     safetyRequestCache
 	encryptedContent safetyRequestCache
 }
 
 type enabledTextHashRequest struct {
-	hash                *enabledTextHash
-	value               uint64
-	ready               bool
-	contextValue        uint64
-	promptValue         uint64
-	promptReady         bool
-	contextWindowCached bool
-	encryptedContent    encryptedContentHashSession
+	hash             *enabledTextHash
+	value            uint64
+	ready            bool
+	promptValue      uint64
+	promptReady      bool
+	encryptedContent encryptedContentHashSession
 }
 
 func (h *enabledTextHash) Begin(
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	method, path string,
 ) textHashBegin {
 	request := &enabledTextHashRequest{
@@ -89,14 +84,6 @@ func (h *enabledTextHash) Begin(
 			return begin
 		}
 	}
-	request.contextValue = contextWindowRequestHash(req, hash)
-	request.contextWindowCached = h.requestRetry.contains(request.contextValue, time.Now())
-	if request.contextWindowCached {
-		outcome := contextWindowRerouteOutcome()
-		begin.outcome = &outcome
-		begin.event = textHashBeginContextWindowReroute
-		return begin
-	}
 	if isResponsesRequestPath(path) && bytes.Contains(req.Body, []byte(`"encrypted_content"`)) {
 		request.encryptedContent = newEncryptedContentHashSession(
 			&h.encryptedContent,
@@ -117,9 +104,6 @@ func (r *enabledTextHashRequest) Finish(outcome sdk.ForwardOutcome, err error) t
 	result := textHashFinish{}
 	if r == nil || r.hash == nil {
 		return result
-	}
-	if isContextWindowExceededForwardResult(outcome, err) {
-		result.contextWindowCached = r.cacheContextWindowExceeded()
 	}
 	encrypted := r.EncryptedContent()
 	result.encryptedContentSanitized = encrypted.Sanitized()
@@ -152,34 +136,9 @@ func (r *enabledTextHashRequest) Finish(outcome sdk.ForwardOutcome, err error) t
 	return result
 }
 
-func (r *enabledTextHashRequest) cacheContextWindowExceeded() bool {
-	if r == nil || r.hash == nil || !r.ready || r.contextWindowCached {
-		return false
-	}
-	r.hash.requestRetry.addHashesWithLimits(
-		[]uint64{r.contextValue},
-		time.Now(),
-		requestRetryCacheTTL,
-		requestRetryCacheMaxEntries,
-	)
-	return true
-}
-
-func (h *enabledTextHash) stats(now time.Time) (
-	textSize, textCapacity,
-	textCybersecurityRisk, textInvalidPrompt,
-	cyberSize, cyberCapacity,
-	promptSize, promptCapacity,
-	encryptedContentSize, encryptedContentCapacity,
-	contextWindowSize, contextWindowCapacity int,
-) {
+func (h *enabledTextHash) stats(now time.Time) (stats runtimeHashStats) {
 	if h == nil {
-		return 0, textSafetyRequestCacheMaxEntries,
-			0, 0,
-			0, textSafetyRequestCacheMaxEntries,
-			0, textSafetyRequestCacheMaxEntries,
-			0, encryptedContentCacheMaxEntries,
-			0, requestRetryCacheMaxEntries
+		h = &enabledTextHash{}
 	}
 	textSize, textCapacity, textCategoryCounts := h.textSafety.statsWithCategoryCounts(
 		now,
@@ -187,22 +146,14 @@ func (h *enabledTextHash) stats(now time.Time) (
 		cybersecurityRiskErrorCode,
 		promptUsagePolicyErrorCode,
 	)
-	textCybersecurityRisk = textCategoryCounts[0]
-	textInvalidPrompt = textCategoryCounts[1]
-	cyberSize, cyberCapacity = h.cyberSafety.stats(now)
-	promptSize, promptCapacity = h.promptSafety.stats(now)
-	encryptedContentSize, encryptedContentCapacity = h.encryptedContent.statsWithCapacity(
-		now,
-		encryptedContentCacheMaxEntries,
-	)
-	contextWindowSize, contextWindowCapacity = h.requestRetry.statsWithCapacity(
-		now,
-		requestRetryCacheMaxEntries,
-	)
-	return
+	stats.TextRejection = runtimeHashCacheStats{Size: textSize, Capacity: textCapacity, CybersecurityRisk: textCategoryCounts[0], InvalidPrompt: textCategoryCounts[1]}
+	stats.CyberRejection.Size, stats.CyberRejection.Capacity = h.cyberSafety.stats(now)
+	stats.PromptRejection.Size, stats.PromptRejection.Capacity = h.promptSafety.stats(now)
+	stats.EncryptedContent.Size, stats.EncryptedContent.Capacity = h.encryptedContent.statsWithCapacity(now, encryptedContentCacheMaxEntries)
+	return stats
 }
 
-func textRequestHash(req *sdk.ForwardRequest, method, path string) (uint64, bool) {
+func textRequestHash(req *providerRequest, method, path string) (uint64, bool) {
 	if req == nil || len(req.Body) == 0 || !isTextGenerationRequestPath(path) || isResponsesCompactionRequest(path, req.Body) {
 		return 0, false
 	}
@@ -222,7 +173,7 @@ func textRequestHash(req *sdk.ForwardRequest, method, path string) (uint64, bool
 	return hasher.Sum64(), true
 }
 
-func textSafetyRequestHash(req *sdk.ForwardRequest, requestHash uint64) uint64 {
+func textSafetyRequestHash(req *providerRequest, requestHash uint64) uint64 {
 	var hasher xxh3.Hasher
 	writeXXH3HashStringPart(&hasher, textSafetyRequestHashDomain)
 	writeXXH3HashUint64(&hasher, textHashScope(req))
@@ -230,7 +181,7 @@ func textSafetyRequestHash(req *sdk.ForwardRequest, requestHash uint64) uint64 {
 	return hasher.Sum64()
 }
 
-func textPromptHash(req *sdk.ForwardRequest, method, path string) (uint64, bool) {
+func textPromptHash(req *providerRequest, method, path string) (uint64, bool) {
 	if req == nil || len(req.Body) == 0 || !isTextGenerationRequestPath(path) || isResponsesCompactionRequest(path, req.Body) {
 		return 0, false
 	}
@@ -283,7 +234,7 @@ func textPromptHash(req *sdk.ForwardRequest, method, path string) (uint64, bool)
 	return hasher.Sum64(), true
 }
 
-func textHashScope(req *sdk.ForwardRequest) uint64 {
+func textHashScope(req *providerRequest) uint64 {
 	if req == nil {
 		return 0
 	}
@@ -305,7 +256,7 @@ func textHashScope(req *sdk.ForwardRequest) uint64 {
 	return hasher.Sum64()
 }
 
-func encryptedContentScopeHash(req *sdk.ForwardRequest) uint64 {
+func encryptedContentScopeHash(req *providerRequest) uint64 {
 	if req == nil {
 		return 0
 	}
@@ -362,28 +313,6 @@ func textSafetyCacheHitOutcome() sdk.ForwardOutcome {
 	}
 }
 
-func contextWindowRerouteOutcome() sdk.ForwardOutcome {
-	body := openAIErrorJSON("invalid_request_error", "context_too_large", contextTooLargeMessage)
-	return sdk.ForwardOutcome{
-		Kind:                sdk.OutcomeClientError,
-		FailoverScope:       sdk.FailoverScopeModelReroute,
-		ModelFallbackReason: sdk.ModelFallbackContextWindow,
-		Upstream: sdk.UpstreamResponse{
-			StatusCode: http.StatusBadRequest,
-			Headers: http.Header{
-				"Content-Type":   []string{"application/json"},
-				"Content-Length": []string{strconv.Itoa(len(body))},
-			},
-			Body: body,
-		},
-		Reason: contextTooLargeMessage,
-	}
-}
-
-func isContextWindowExceededForwardResult(outcome sdk.ForwardOutcome, err error) bool {
-	return outcomeIsContextTooLarge(outcome) || isContextTooLargeErrorResult(err)
-}
-
 func isInvalidEncryptedContentOutcome(outcome sdk.ForwardOutcome, err error) bool {
 	rejection, ok := explicitTextHashRejectionFromOutcome(outcome, err)
 	return ok && rejection.Code == "invalid_encrypted_content"
@@ -432,19 +361,4 @@ func isPromptUsagePolicyRejectionText(values ...string) bool {
 func isCybersecurityRiskRejectionText(values ...string) bool {
 	text := strings.ToLower(strings.Join(values, " "))
 	return strings.Contains(text, strings.ToLower(cybersecurityRiskMessage))
-}
-
-// Context limits belong to the actual upstream model. A failure from one wire
-// model must not prevent Core from trying a different mapped model.
-func contextWindowRequestHash(req *sdk.ForwardRequest, requestHash uint64) uint64 {
-	var hash xxh3.Hasher
-	writeXXH3HashStringPart(&hash, "airgate:context-window:v2")
-	writeXXH3HashUint64(&hash, requestHash)
-	writeXXH3HashUint64(&hash, textHashScope(req))
-	wire := req.DispatchPlan.UpstreamModel()
-	if wire == "" {
-		wire = req.Model
-	}
-	writeXXH3HashStringPart(&hash, wire)
-	return hash.Sum64()
 }

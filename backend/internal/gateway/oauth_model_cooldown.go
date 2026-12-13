@@ -32,11 +32,11 @@ var oauthModelEntitlementBackoff oauthModelEntitlementBackoffTracker
 // model-entitlement rejection into the existing account-family rate-limit
 // outcome. Core will retry the same model on another account and cool only the
 // rejected account/model family instead of degrading the whole OAuth account.
-func applyOAuthModelEntitlementCooldown(req *sdk.ForwardRequest, outcome sdk.ForwardOutcome) (sdk.ForwardOutcome, bool) {
+func applyOAuthModelEntitlementCooldown(req *providerRequest, outcome sdk.ForwardOutcome) (sdk.ForwardOutcome, bool) {
 	return oauthModelEntitlementBackoff.apply(req, outcome)
 }
 
-func (t *oauthModelEntitlementBackoffTracker) apply(req *sdk.ForwardRequest, outcome sdk.ForwardOutcome) (sdk.ForwardOutcome, bool) {
+func (t *oauthModelEntitlementBackoffTracker) apply(req *providerRequest, outcome sdk.ForwardOutcome) (sdk.ForwardOutcome, bool) {
 	key, ok := oauthModelEntitlementTrackerKey(req)
 	if !ok {
 		return outcome, false
@@ -65,18 +65,13 @@ func (t *oauthModelEntitlementBackoffTracker) apply(req *sdk.ForwardRequest, out
 	return outcome, true
 }
 
-func oauthModelEntitlementTrackerKey(req *sdk.ForwardRequest) (oauthModelEntitlementBackoffKey, bool) {
+func oauthModelEntitlementTrackerKey(req *providerRequest) (oauthModelEntitlementBackoffKey, bool) {
 	if req == nil || req.Account == nil {
 		return oauthModelEntitlementBackoffKey{}, false
 	}
-	model := firstNonEmptyString(
-		req.DispatchPlan.SchedulingModel,
-		req.DispatchPlan.UpstreamModel(),
-		req.Model,
-	)
 	return oauthModelEntitlementBackoffKey{
 		accountID: req.Account.ID,
-		model:     strings.ToLower(strings.TrimSpace(model)),
+		model:     strings.ToLower(strings.TrimSpace(req.Model)),
 	}, true
 }
 

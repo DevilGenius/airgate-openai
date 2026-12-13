@@ -59,10 +59,15 @@ func executionFailure(evidence execution.Evidence, class execution.FailureClass,
 	return execution.Result{Status: execution.Failed, Evidence: evidence, Failure: &execution.Failure{Class: class, Message: message}}
 }
 
-// Execute is one physical generation send. It deliberately does not call Forward,
-// whose historical dispatch, price lookup and hidden retries are not part of
-// this contract. OAuth has a native transport adapter; BPS/media are separate.
+// Execute performs at most one generation send for the physical model chosen by Core.
 func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink execution.Sink) (execution.Result, error) {
+	if req.Input.Native != nil && len(req.Input.Native.Body) <= 16<<20 {
+		var blocked bool
+		ctx, req, blocked = g.beginExecutionSafety(ctx, req)
+		if blocked {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, "request blocked by safety policy"), nil
+		}
+	}
 	if req.Account.Type == "oauth" {
 		return g.executeOAuthNative(ctx, req, sink)
 	}
@@ -213,6 +218,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			return result, err
 		}
 		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !outputLimitReached(data) {
+			cacheNativeSafetyRejection(ctx, data)
 			if result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing), nil
 			}
@@ -268,6 +274,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 				}
 				limitReached := kind.Type == "response.incomplete" && outputLimitReached(kind.Response)
 				if kind.Type == "response.failed" || kind.Type == "error" || kind.Type == "response.incomplete" && !limitReached {
+					cacheNativeSafetyRejection(ctx, payload)
 					return result, errors.New("upstream generation failed")
 				}
 				terminal = kind.Type == "response.completed" || limitReached

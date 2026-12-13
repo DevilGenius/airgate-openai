@@ -5,12 +5,10 @@ import (
 	"testing"
 
 	"github.com/tidwall/gjson"
-
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 func TestBuildWSRequestIgnoresRetiredForceInstructionsHeader(t *testing.T) {
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Model:   "gpt-5.6-sol",
 		Body:    []byte("{\"input\":\"hello\",\"instructions\":\"client instructions\"}"),
 		Headers: http.Header{},

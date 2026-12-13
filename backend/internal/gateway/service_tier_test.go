@@ -142,7 +142,7 @@ func TestOAuthServiceTierUsesSharedBillingPolicy(t *testing.T) {
 			{"flex-unreported", "flex", "", "flex", 0.5},
 		} {
 			t.Run(protocol.name+"/"+tc.name, func(t *testing.T) {
-				req := &sdk.ForwardRequest{
+				req := &providerRequest{
 					Account: &sdk.Account{Credentials: map[string]string{"access_token": "test-oauth"}},
 					Body:    []byte(`{"model":"gpt-5.6-sol"}`),
 					Headers: http.Header{"X-Forwarded-Path": {protocol.path}},
@@ -186,7 +186,7 @@ func TestOAuthServiceTierUsesSharedBillingPolicy(t *testing.T) {
 func TestServiceTierDoesNotModifyNonTextRequests(t *testing.T) {
 	for _, path := range []string{"/v1/images/generations", "/v1/images/edits", "/v1/audio/transcriptions", "/v1/models"} {
 		t.Run(path, func(t *testing.T) {
-			req := &sdk.ForwardRequest{
+			req := &providerRequest{
 				Account: &sdk.Account{Credentials: map[string]string{"api_key": "test"}},
 				Body:    []byte(`{"model":"test","prompt":"hello"}`),
 				Headers: http.Header{"X-Forwarded-Path": {path}},
@@ -226,7 +226,7 @@ func TestOAuthWebSocketServiceTier(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := &sdk.ForwardRequest{Body: body, Model: "gpt-5.6-sol", Headers: http.Header{}}
+				req := &providerRequest{Body: body, Model: "gpt-5.6-sol", Headers: http.Header{}}
 				wire, err := (&OpenAIGateway{}).buildWSRequest(req, openAISessionResolution{})
 				if err != nil {
 					t.Fatal(err)
@@ -320,7 +320,7 @@ func forwardServiceTierTest(t *testing.T, protocol serviceTierTestProtocol, requ
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Account: &sdk.Account{ID: time.Now().UnixNano(), Type: "apikey", Credentials: map[string]string{"api_key": "test", "base_url": server.URL}},
 		Body:    body,
 		Model:   "gpt-5.6-sol",
@@ -329,8 +329,7 @@ func forwardServiceTierTest(t *testing.T, protocol serviceTierTestProtocol, requ
 			"X-Forwarded-Path":   {protocol.path},
 			"X-Forwarded-Method": {http.MethodPost},
 		},
-		Stream:       protocol.stream,
-		DispatchPlan: sdk.DispatchPlan{SchedulingModel: "gpt-5.6-sol", WireModel: "gpt-5.6-sol"},
+		Stream: protocol.stream,
 	}
 	if len(groupTier) > 0 {
 		req.Headers.Set("X-Airgate-Service-Tier", groupTier[0])

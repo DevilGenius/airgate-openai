@@ -30,7 +30,7 @@ var modelMetadataOverrides = map[string]model.Spec{
 // ──────────────────────────────────────────────────────
 
 // resolveAPIKeyRoute 解析 API Key 模式的上游请求方法与路径
-func resolveAPIKeyRoute(req *sdk.ForwardRequest) (string, string) {
+func resolveAPIKeyRoute(req *providerRequest) (string, string) {
 	reqPath := extractForwardedPath(req.Headers)
 	reqMethod := strings.ToUpper(strings.TrimSpace(req.Headers.Get("X-Forwarded-Method")))
 
@@ -451,7 +451,7 @@ func getModelMetadataByID(modelID string) map[string]any {
 // ──────────────────────────────────────────────────────
 
 // buildWSRequest 构建 WebSocket response.create 消息
-func (g *OpenAIGateway) buildWSRequest(req *sdk.ForwardRequest, session openAISessionResolution) ([]byte, error) {
+func (g *OpenAIGateway) buildWSRequest(req *providerRequest, session openAISessionResolution) ([]byte, error) {
 	body, err := buildResponseCreateWSRequestWithHeaders(req.Body, req.Model, session, req.Headers)
 	if err != nil {
 		return nil, err

@@ -153,7 +153,7 @@ func (g *OpenAIGateway) Routes() []sdk.RouteDefinition {
 	return PluginRouteDefinitions()
 }
 
-func (g *OpenAIGateway) forwardWithinResponseLimit(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardWithinResponseLimit(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	// 抽取/生成 request_id 并派生请求级 logger，注入 ctx 供下游使用
 	rid := sdk.ExtractOrGenerateRequestID(req.Headers)
 	logger := sdk.LoggerFromContext(ctx).With(sdk.LogFieldRequestID, rid)
@@ -200,11 +200,6 @@ func (g *OpenAIGateway) forwardWithinResponseLimit(ctx context.Context, req *sdk
 				sdk.LogFieldPath, path,
 				"retry_after_ms", hashBegin.Outcome.RetryAfter.Milliseconds(),
 			)
-		case textHashBeginContextWindowReroute:
-			logger.Info("context_window_reroute_requested",
-				sdk.LogFieldModel, req.Model,
-				sdk.LogFieldPath, path,
-			)
 		}
 		return *hashBegin.Outcome, nil
 	}
@@ -228,12 +223,6 @@ func (g *OpenAIGateway) forwardWithinResponseLimit(ctx context.Context, req *sdk
 	outcome, err := g.forwardHTTP(ctx, req)
 	outcome = applyForwardOutcomePolicies(logger, req, outcome)
 	hashFinish := hashRequest.Finish(outcome, err)
-	if hashFinish.ContextWindowCached {
-		logger.Info("context_window_reroute_cached",
-			sdk.LogFieldModel, req.Model,
-			sdk.LogFieldPath, path,
-		)
-	}
 	if hashFinish.EncryptedContentSanitized {
 		logger.Info("encrypted_content_violation_retry_sanitized",
 			sdk.LogFieldModel, req.Model,
@@ -822,7 +811,6 @@ func (g *OpenAIGateway) HandleRequest(ctx context.Context, method, path, _ strin
 				"prompt_rejection":  stats.PromptRejection,
 				"image_rejection":   stats.ImageRejection,
 				"encrypted_content": stats.EncryptedContent,
-				"context_window":    stats.ContextWindow,
 			}), nil
 		case http.MethodPut:
 			var input struct {

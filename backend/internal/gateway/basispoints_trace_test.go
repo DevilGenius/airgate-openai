@@ -26,7 +26,6 @@ func TestBasispointsFinalErrorTraceAcrossProtocols(t *testing.T) {
 					req.TraceFinalError = scenario != "disabled"
 					req.Stream, req.Writer = stream, httptest.NewRecorder()
 					req.Headers.Set("Content-Type", "application/json")
-					req.DispatchPlan = sdk.DispatchPlan{WireModel: req.Model}
 					switch protocol {
 					case "chat":
 						req.Body = []byte(`{"model":"gpt-5.6-sol","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`)
@@ -76,7 +75,7 @@ func TestBasispointsFinalErrorTraceAcrossProtocols(t *testing.T) {
 						}
 					})
 					g.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-					outcome, err := g.Forward(context.Background(), req)
+					outcome, err := g.serveHTTP(context.Background(), req)
 					if err != nil {
 						t.Fatalf("Forward: %v", err)
 					}
@@ -142,7 +141,7 @@ func TestBasispointsTraceExcludesAttachmentRequests(t *testing.T) {
 				_, _ = io.WriteString(w, raw)
 			})
 			g.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-			outcome, err := g.Forward(context.Background(), req)
+			outcome, err := g.serveHTTP(context.Background(), req)
 			if err != nil {
 				t.Fatal(err)
 			}

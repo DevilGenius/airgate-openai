@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 // fakeResponseWriter 用于单测：捕获写回的 SSE / JSON 响应体。
@@ -520,7 +518,7 @@ func TestIsChatCompletionsRequest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &sdk.ForwardRequest{Headers: tc.headers, Body: tc.body}
+			req := &providerRequest{Headers: tc.headers, Body: tc.body}
 			if got := isChatCompletionsRequest(req); got != tc.want {
 				t.Errorf("isChatCompletionsRequest = %v, want %v", got, tc.want)
 			}

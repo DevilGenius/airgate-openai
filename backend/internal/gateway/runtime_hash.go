@@ -27,11 +27,10 @@ type runtimeHashStats struct {
 	PromptRejection  runtimeHashCacheStats
 	ImageRejection   runtimeHashCacheStats
 	EncryptedContent runtimeHashCacheStats
-	ContextWindow    runtimeHashCacheStats
 }
 
 type textHash interface {
-	Begin(req *sdk.ForwardRequest, method, path string) textHashBegin
+	Begin(req *providerRequest, method, path string) textHashBegin
 }
 
 type textHashRequest interface {
@@ -53,7 +52,7 @@ type imageHash interface {
 }
 
 type imageHashRequest interface {
-	Check(req *sdk.ForwardRequest, method, path string) *sdk.ForwardOutcome
+	Check(req *providerRequest, method, path string) *sdk.ForwardOutcome
 	AttachTaskInput(input map[string]any)
 	Finish(outcome sdk.ForwardOutcome) bool
 }
@@ -65,7 +64,6 @@ const (
 	textHashBeginSafetyCacheHit
 	textHashBeginCyberSafetyCacheHit
 	textHashBeginPromptSafetyCacheHit
-	textHashBeginContextWindowReroute
 )
 
 type textHashBegin struct {
@@ -75,7 +73,6 @@ type textHashBegin struct {
 }
 
 type textHashFinish struct {
-	contextWindowCached       bool
 	encryptedContentSanitized bool
 	encryptedContentCached    bool
 	textSafetyCached          bool
@@ -90,7 +87,6 @@ type runtimeHashBegin struct {
 }
 
 type runtimeHashFinish struct {
-	ContextWindowCached       bool
 	EncryptedContentSanitized bool
 	EncryptedContentCached    bool
 	TextSafetyCached          bool
@@ -189,7 +185,7 @@ func (h *runtimeHash) SetState(state runtimeHashState) runtimeHashState {
 
 func (h *runtimeHash) BeginRequest(
 	ctx context.Context,
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	method, path string,
 ) (*runtimeHashRequest, runtimeHashBegin) {
 	selected := h.snapshot()
@@ -222,41 +218,9 @@ func (h *runtimeHash) Stats(now time.Time) runtimeHashStats {
 		return runtimeHashStats{}
 	}
 	h.initialize()
-	textSize, textCapacity,
-		textCybersecurityRisk, textInvalidPrompt,
-		cyberSize, cyberCapacity,
-		promptSize, promptCapacity,
-		encryptedContentSize, encryptedContentCapacity,
-		contextWindowSize, contextWindowCapacity := h.text.stats(now)
-	imageSize, imageCapacity := h.image.stats(now)
-	return runtimeHashStats{
-		TextRejection: runtimeHashCacheStats{
-			Size:              textSize,
-			Capacity:          textCapacity,
-			CybersecurityRisk: textCybersecurityRisk,
-			InvalidPrompt:     textInvalidPrompt,
-		},
-		CyberRejection: runtimeHashCacheStats{
-			Size:     cyberSize,
-			Capacity: cyberCapacity,
-		},
-		PromptRejection: runtimeHashCacheStats{
-			Size:     promptSize,
-			Capacity: promptCapacity,
-		},
-		ImageRejection: runtimeHashCacheStats{
-			Size:     imageSize,
-			Capacity: imageCapacity,
-		},
-		EncryptedContent: runtimeHashCacheStats{
-			Size:     encryptedContentSize,
-			Capacity: encryptedContentCapacity,
-		},
-		ContextWindow: runtimeHashCacheStats{
-			Size:     contextWindowSize,
-			Capacity: contextWindowCapacity,
-		},
-	}
+	stats := h.text.stats(now)
+	stats.ImageRejection.Size, stats.ImageRejection.Capacity = h.image.stats(now)
+	return stats
 }
 
 type runtimeHashRequestContextKey struct{}
@@ -289,7 +253,7 @@ func encryptedContentHashSessionFromContext(ctx context.Context) encryptedConten
 	return session
 }
 
-func (r *runtimeHashRequest) CheckImage(req *sdk.ForwardRequest, method, path string) *sdk.ForwardOutcome {
+func (r *runtimeHashRequest) CheckImage(req *providerRequest, method, path string) *sdk.ForwardOutcome {
 	if r == nil || r.image == nil {
 		return nil
 	}
@@ -316,7 +280,6 @@ func (r *runtimeHashRequest) Finish(outcome sdk.ForwardOutcome, err error) runti
 		imageCached = r.image.Finish(outcome)
 	}
 	return runtimeHashFinish{
-		ContextWindowCached:       textFinish.contextWindowCached,
 		EncryptedContentSanitized: textFinish.encryptedContentSanitized,
 		EncryptedContentCached:    textFinish.encryptedContentCached,
 		TextSafetyCached:          textFinish.textSafetyCached,
@@ -328,7 +291,7 @@ func (r *runtimeHashRequest) Finish(outcome sdk.ForwardOutcome, err error) runti
 
 type disabledTextHash struct{}
 
-func (disabledTextHash) Begin(*sdk.ForwardRequest, string, string) textHashBegin {
+func (disabledTextHash) Begin(*providerRequest, string, string) textHashBegin {
 	return textHashBegin{request: disabledTextRequest}
 }
 
@@ -362,7 +325,7 @@ func (disabledImageHash) CacheTaskRejection(map[string]any) {}
 
 type disabledImageHashRequest struct{}
 
-func (disabledImageHashRequest) Check(*sdk.ForwardRequest, string, string) *sdk.ForwardOutcome {
+func (disabledImageHashRequest) Check(*providerRequest, string, string) *sdk.ForwardOutcome {
 	return nil
 }
 

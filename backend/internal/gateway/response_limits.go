@@ -46,7 +46,20 @@ func responseLimitFor(ctx context.Context) *responseLimit {
 	return limit
 }
 
-func (g *OpenAIGateway) Forward(ctx context.Context, req *sdk.ForwardRequest) (outcome sdk.ForwardOutcome, err error) {
+// providerRequest belongs to the local HTTP, image and task handlers. It is
+// never sent to Core and is not a gateway execution contract.
+type providerRequest struct {
+	Account         *sdk.Account
+	Headers         http.Header
+	Model           string
+	Body            []byte
+	Stream          bool
+	Writer          http.ResponseWriter
+	ClientModel     string // Original async task identity, never an upstream override.
+	TraceFinalError bool
+}
+
+func (g *OpenAIGateway) serveHTTP(ctx context.Context, req *providerRequest) (outcome sdk.ForwardOutcome, err error) {
 	ctx, trace := requesttrace.Start(ctx, req.TraceFinalError)
 	defer func() { trace.Finish(&outcome, err) }()
 	ctx, cancel := context.WithCancelCause(ctx)

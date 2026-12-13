@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// taskExecHeader 递归守卫：ProcessTask 通过 host.Forward 回调本网关时携带此头，
+	// taskExecHeader 递归守卫：ProcessTask 通过 gateway.forward 回调 Core 时携带此头，
 	// forwardHTTP 看到后走原始同步转发，不再创建新任务。
 	taskExecHeader = "X-Airgate-Task-Execution"
 	// taskIDHeader 携带 core task ID，forward 层用它保存上游异步 task_id 到 execution。
@@ -143,9 +143,9 @@ func (g *OpenAIGateway) ProcessTask(ctx context.Context, task sdk.HostTask) erro
 	return nil
 }
 
-// ── Forward 路径：创建任务 ──
+// ── 创建任务 ──
 
-func (g *OpenAIGateway) forwardTask(ctx context.Context, req *sdk.ForwardRequest, reqPath string, handler TaskHandler) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardTask(ctx context.Context, req *providerRequest, reqPath string, handler TaskHandler) (sdk.ForwardOutcome, error) {
 	logger := sdk.LoggerFromContext(ctx)
 
 	input, attributes, err := handler.BuildInput(req, reqPath)
@@ -223,14 +223,14 @@ func imageTaskLocation(reqPath string, taskID string) string {
 	return "/v1/images/tasks?task_id=" + url.QueryEscape(taskID)
 }
 
-// isTaskExecution 检测当前请求是否由 ProcessTask 通过 host.Forward 发起（递归守卫）。
+// isTaskExecution 检测当前请求是否由 ProcessTask 通过 gateway.forward 发起（递归守卫）。
 func isTaskExecution(headers http.Header) bool {
 	return headers.Get(taskExecHeader) == "true"
 }
 
 // ── Task HTTP 查询 ──
 
-func (g *OpenAIGateway) handleTaskQuery(ctx context.Context, req *sdk.ForwardRequest, handler TaskHandler) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) handleTaskQuery(ctx context.Context, req *providerRequest, handler TaskHandler) (sdk.ForwardOutcome, error) {
 	taskIDStr := imageTaskIDFromRequest(req)
 	if taskIDStr == "" {
 		return writeJSONOutcome(req.Writer, http.StatusBadRequest, sdk.OutcomeClientError, jsonError("缺少有效的 task_id 参数")), nil
@@ -258,7 +258,7 @@ func (g *OpenAIGateway) handleTaskQuery(ctx context.Context, req *sdk.ForwardReq
 	return writeJSONOutcome(req.Writer, http.StatusOK, sdk.OutcomeSuccess, respBody), nil
 }
 
-func imageTaskIDFromRequest(req *sdk.ForwardRequest) string {
+func imageTaskIDFromRequest(req *providerRequest) string {
 	if req == nil {
 		return ""
 	}
@@ -279,7 +279,7 @@ func imageTaskIDFromRequest(req *sdk.ForwardRequest) string {
 	return stringIDFromAny(body["task_id"])
 }
 
-func (g *OpenAIGateway) handleTaskList(ctx context.Context, req *sdk.ForwardRequest, handler TaskHandler) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) handleTaskList(ctx context.Context, req *providerRequest, handler TaskHandler) (sdk.ForwardOutcome, error) {
 	userID, _ := strconv.ParseInt(req.Headers.Get("X-Airgate-User-ID"), 10, 64)
 	if userID <= 0 {
 		return writeJSONOutcome(req.Writer, http.StatusBadRequest, sdk.OutcomeClientError, jsonError("缺少用户信息")), nil

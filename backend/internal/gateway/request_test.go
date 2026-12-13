@@ -16,8 +16,6 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/reasoning"
-
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 func TestApplyContinuationStateBackfillsPreviousResponseIDForToolOutput(t *testing.T) {
@@ -345,7 +343,7 @@ func TestBuildWSRequestNormalizesChatBodyIndependentOfCodexHeaders(t *testing.T)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &sdk.ForwardRequest{
+			req := &providerRequest{
 				Headers: tc.headers,
 				Body:    body,
 				Model:   "gpt-5.5",

@@ -26,7 +26,7 @@ type imageGenerateHandler struct{}
 
 func (h imageGenerateHandler) Type() string { return taskTypeImageGenerate }
 
-func (h imageGenerateHandler) BuildInput(req *sdk.ForwardRequest, reqPath string) (map[string]any, map[string]string, error) {
+func (h imageGenerateHandler) BuildInput(req *providerRequest, reqPath string) (map[string]any, map[string]string, error) {
 	return buildImageTaskInput(req, reqPath, false)
 }
 
@@ -44,7 +44,7 @@ type imageEditHandler struct{}
 
 func (h imageEditHandler) Type() string { return taskTypeImageEdit }
 
-func (h imageEditHandler) BuildInput(req *sdk.ForwardRequest, _ string) (map[string]any, map[string]string, error) {
+func (h imageEditHandler) BuildInput(req *providerRequest, _ string) (map[string]any, map[string]string, error) {
 	return buildImageTaskInput(req, "/v1/images/edits", true)
 }
 
@@ -58,26 +58,17 @@ func (h imageEditHandler) BuildResponse(task *sdk.HostTask) map[string]any {
 
 // ── 共享实现 ──
 
-func buildImageTaskInput(req *sdk.ForwardRequest, reqPath string, isEdit bool) (map[string]any, map[string]string, error) {
+func buildImageTaskInput(req *providerRequest, reqPath string, isEdit bool) (map[string]any, map[string]string, error) {
 	parsed, err := parseImagesRequest(req.Body, req.Headers.Get("Content-Type"), isEdit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("解析图片请求失败: %w", err)
 	}
 
-	model := req.DispatchPlan.UpstreamModel()
-	if model == "" {
-		model = req.Model
-	}
+	model := req.Model
 	if model == "" {
 		return nil, nil, fmt.Errorf("image wire model is required")
 	}
-	clientModel := req.DispatchPlan.ClientModel
-	if clientModel == "" {
-		clientModel = req.Model
-	}
-	if clientModel == "" {
-		return nil, nil, fmt.Errorf("image client model is required")
-	}
+	clientModel := firstNonEmptyString(req.ClientModel, model)
 	// Preserve the routing input across the async boundary; Core resolves it again.
 	// model remains the chosen wire model for display and task metadata.
 	input := map[string]any{

@@ -218,6 +218,7 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		}
 		limitReached := event.Type == "response.incomplete" && outputLimitReached(event.Response)
 		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
+			cacheNativeSafetyRejection(ctx, data)
 			if !started && nativeContextRejected(data) {
 				return contextRejection(result.Timing), nil
 			}
@@ -298,7 +299,7 @@ func normalizeNativeOAuthBody(body map[string]json.RawMessage, endpoint string) 
 	} else {
 		body["max_output_tokens"] = limit
 	}
-	// Match Forward on the built-in Codex transports. Codex cannot enforce
+	// Built-in Codex transports cannot enforce
 	// client output limits; custom Responses endpoints keep the validated limit.
 	switch endpoint {
 	case "", ChatGPTWSURL, ChatGPTSSEURL:

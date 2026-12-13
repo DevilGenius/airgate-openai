@@ -28,7 +28,7 @@ func TestTextSafetyRequestCacheDefaults(t *testing.T) {
 }
 
 func TestTextRequestHashSeparatesRequests(t *testing.T) {
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"model":"gpt-5.4","input":"same prompt"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json; charset=utf-8"}},
 		Model:   "gpt-5.4",
@@ -60,7 +60,7 @@ func TestTextRequestHashSeparatesRequests(t *testing.T) {
 func TestTextPromptHashIgnoresTransportAndEncryptedContent(t *testing.T) {
 	firstCiphertext := validGPTReasoningEncryptedContentForTestMarker(0x11)
 	secondCiphertext := validGPTReasoningEncryptedContentForTestMarker(0x22)
-	first := &sdk.ForwardRequest{
+	first := &providerRequest{
 		Body: []byte(`{"model":"gpt-5.4","stream":true,"input":[` +
 			`{"id":"rs_first","type":"reasoning","encrypted_content":"` + firstCiphertext + `","summary":[]},` +
 			`{"type":"message","role":"user","content":[{"type":"input_text","text":"same prompt"}]}` +
@@ -68,7 +68,7 @@ func TestTextPromptHashIgnoresTransportAndEncryptedContent(t *testing.T) {
 		Model:  "gpt-5.4",
 		Stream: true,
 	}
-	second := &sdk.ForwardRequest{
+	second := &providerRequest{
 		Body: []byte(`{"model":"gpt-5.4","stream":false,"input":[` +
 			`{"id":"rs_second","type":"reasoning","encrypted_content":"` + secondCiphertext + `","summary":[]},` +
 			`{"type":"message","role":"user","content":[{"type":"input_text","text":"same prompt"}]}` +
@@ -89,7 +89,7 @@ func TestTextPromptHashIgnoresTransportAndEncryptedContent(t *testing.T) {
 
 func TestTextSafetyRequestCacheReturns429Immediately(t *testing.T) {
 	gateway := &OpenAIGateway{}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Body:    []byte(`{"model":"gpt-5.4","input":"blocked prompt"}`),
 		Headers: http.Header{"Content-Type": []string{"application/json"}},
 		Model:   "gpt-5.4",

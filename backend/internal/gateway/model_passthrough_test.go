@@ -32,7 +32,7 @@ func TestModelPassthroughOAuthRequest(t *testing.T) {
 				}
 				// Empty req.Model also exercises fallback to the original body model.
 				for _, selected := range []string{model, ""} {
-					req := &sdk.ForwardRequest{Model: selected, Body: body, Headers: http.Header{}}
+					req := &providerRequest{Model: selected, Body: body, Headers: http.Header{}}
 					wire, err := (&OpenAIGateway{}).buildWSRequest(req, openAISessionResolution{})
 					if err != nil {
 						t.Fatal(err)
@@ -70,15 +70,14 @@ func TestModelPassthroughAPIKeyForward(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := &sdk.ForwardRequest{
+				req := &providerRequest{
 					Account: &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "test", "base_url": server.URL}},
 					Model:   model, Body: body, Headers: http.Header{"X-Forwarded-Path": {path}},
-					DispatchPlan: sdk.DispatchPlan{ClientModel: model, SchedulingModel: model, WireModel: model},
 				}
 				logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 				gateway := &OpenAIGateway{transportPool: NewTransportPool(), logger: logger}
 				defer gateway.transportPool.CloseIdle()
-				outcome, err := gateway.Forward(sdk.WithLogger(context.Background(), logger), req)
+				outcome, err := gateway.serveHTTP(sdk.WithLogger(context.Background(), logger), req)
 				if err != nil || outcome.Kind != sdk.OutcomeSuccess {
 					t.Fatalf("Forward = %+v, %v", outcome, err)
 				}

@@ -346,7 +346,7 @@ func TestHandleImagesResponse_StreamReturnsOfficialCompletedEvent(t *testing.T) 
 		Body:       ioNopCloserFromString(body),
 	}
 	w := httptest.NewRecorder()
-	outcome, err := forwardImageResponse(t.Context(), &sdk.ForwardRequest{Stream: true, Writer: w, Headers: http.Header{"X-Forwarded-Path": {"/v1/images/generations"}}}, func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	outcome, err := forwardImageResponse(t.Context(), &providerRequest{Stream: true, Writer: w, Headers: http.Header{"X-Forwarded-Path": {"/v1/images/generations"}}}, func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 		return handleImagesResponse(resp, time.Now(), "gpt-image-1")
 	})
 	if err != nil {
@@ -402,7 +402,7 @@ func TestHandleImagesResponse_StreamReturnsOfficialEditCompletedEvent(t *testing
 		Body:       ioNopCloserFromString(body),
 	}
 	w := httptest.NewRecorder()
-	outcome, err := forwardImageResponse(t.Context(), &sdk.ForwardRequest{Stream: true, Writer: w, Headers: http.Header{"X-Forwarded-Path": {"/v1/images/edits"}}}, func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	outcome, err := forwardImageResponse(t.Context(), &providerRequest{Stream: true, Writer: w, Headers: http.Header{"X-Forwarded-Path": {"/v1/images/edits"}}}, func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 		return handleImagesResponse(resp, time.Now(), "gpt-image-2", imagesResponseOptions{IsEdit: true})
 	})
 	if err != nil {
@@ -1283,11 +1283,10 @@ func TestClassifyUpstreamTaskErrorOverloadedIsUpstreamError(t *testing.T) {
 }
 
 func TestImageTaskQualityEcho(t *testing.T) {
-	input, attrs, err := imageGenerateHandler{}.BuildInput(&sdk.ForwardRequest{
-		Model:        "gpt-image-2",
-		DispatchPlan: sdk.DispatchPlan{ClientModel: "gpt-image-2", SchedulingModel: "gpt-image-2", WireModel: "gpt-image-2"},
-		Body:         []byte(`{"model":"gpt-image-2","prompt":"a shiba","size":"1024x1024","quality":"high"}`),
-		Headers:      http.Header{},
+	input, attrs, err := imageGenerateHandler{}.BuildInput(&providerRequest{
+		Model:   "gpt-image-2",
+		Body:    []byte(`{"model":"gpt-image-2","prompt":"a shiba","size":"1024x1024","quality":"high"}`),
+		Headers: http.Header{},
 	}, "/v1/images/generations")
 	if err != nil {
 		t.Fatalf("BuildInput returned err: %v", err)
@@ -2421,7 +2420,7 @@ func TestEstimateImageGenOutputTokens(t *testing.T) {
 func TestForwardImagesViaResponsesTool_EmptyPrompt(t *testing.T) {
 	g := &OpenAIGateway{}
 	w := httptest.NewRecorder()
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Account: &sdk.Account{ID: 1, Credentials: map[string]string{"access_token": "tok"}},
 		Body:    []byte(`{"prompt":"","n":1}`),
 		Headers: http.Header{},
@@ -2537,10 +2536,9 @@ func TestIsGPTImageModelCoversFamily(t *testing.T) {
 func TestForwardImagesViaResponsesTool_InvalidSize(t *testing.T) {
 	g := &OpenAIGateway{}
 	w := httptest.NewRecorder()
-	req := &sdk.ForwardRequest{
-		Model:        "gpt-image-2",
-		DispatchPlan: sdk.DispatchPlan{ClientModel: "gpt-image-2", SchedulingModel: "gpt-image-2", WireModel: "gpt-image-2"},
-		Account:      &sdk.Account{ID: 1, Credentials: map[string]string{"access_token": "tok"}},
+	req := &providerRequest{
+		Model:   "gpt-image-2",
+		Account: &sdk.Account{ID: 1, Credentials: map[string]string{"access_token": "tok"}},
 		// size 1000 不是 16 倍数
 		Body:    []byte(`{"prompt":"hi","n":1,"model":"gpt-image-2","size":"1000x1000"}`),
 		Headers: http.Header{},
@@ -2583,7 +2581,7 @@ func TestForwardAPIKeyImages_Downgrades4KTo2KOnce(t *testing.T) {
 	defer srv.Close()
 
 	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	req := &sdk.ForwardRequest{
+	req := &providerRequest{
 		Account: &sdk.Account{ID: 1, Credentials: map[string]string{
 			"api_key":  "sk-test",
 			"base_url": srv.URL,
@@ -2688,9 +2686,8 @@ func TestForwardImagesViaResponsesTool_Downgrades4KTo2KAfterFailure(t *testing.T
 	defer server.Close()
 
 	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	req := &sdk.ForwardRequest{
-		Model:        "gpt-image-2",
-		DispatchPlan: sdk.DispatchPlan{ClientModel: "gpt-image-2", SchedulingModel: "gpt-image-2", WireModel: "gpt-image-2"},
+	req := &providerRequest{
+		Model: "gpt-image-2",
 		Account: &sdk.Account{ID: 1, Credentials: map[string]string{
 			"access_token":       "tok",
 			"chatgpt_account_id": "acct-123",
@@ -2806,9 +2803,8 @@ func TestForwardImagesViaResponsesTool_UsesWebSocketForLargeEditImage(t *testing
 	body := []byte(fmt.Sprintf(`{"prompt":"edit this","image":%q}`, imageRef))
 
 	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	req := &sdk.ForwardRequest{
-		Model:        "gpt-image-2",
-		DispatchPlan: sdk.DispatchPlan{ClientModel: "gpt-image-2", SchedulingModel: "gpt-image-2", WireModel: "gpt-image-2"},
+	req := &providerRequest{
+		Model: "gpt-image-2",
 		Account: &sdk.Account{ID: 1, Credentials: map[string]string{
 			"access_token":       "tok",
 			"chatgpt_account_id": "acct-123",

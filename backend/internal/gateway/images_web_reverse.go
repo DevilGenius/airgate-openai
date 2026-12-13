@@ -146,11 +146,11 @@ func shouldUseImagesWebReverse(account *sdk.Account, model string) bool {
 //
 // /v1/images/edits 目前不支持（网页端需要 attach image 的入口，协议结构不同，
 // 后续若要支持单独开一个 forwardImagesEditsViaWebReverse 入口）。
-func (g *OpenAIGateway) forwardImagesViaWebReverse(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardImagesViaWebReverse(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	return forwardImageResponse(ctx, req, g.generateImagesViaWebReverse)
 }
 
-func (g *OpenAIGateway) generateImagesViaWebReverse(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) generateImagesViaWebReverse(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	start := time.Now()
 	account := req.Account
 

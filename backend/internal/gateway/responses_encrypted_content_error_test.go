@@ -64,7 +64,7 @@ func TestInvalidEncryptedContentCodePreventsOtherRecovery(t *testing.T) {
 		if failure.isContinuationAnchorError() {
 			t.Fatalf("explicit verification code permits continuation replay: %+v", failure)
 		}
-		if outcomeIsPreviousResponseNotFound(outcome) || outcomeIsFunctionCallOutputWithoutCall(outcome) || isContextWindowExceededForwardResult(outcome, failure) {
+		if outcomeIsPreviousResponseNotFound(outcome) || outcomeIsFunctionCallOutputWithoutCall(outcome) || outcomeIsContextTooLarge(outcome) || isContextTooLargeErrorResult(failure) {
 			t.Fatalf("HTTP verification error message permits recovery: %+v", outcome)
 		}
 	}

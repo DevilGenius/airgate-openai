@@ -69,7 +69,7 @@ func TestServiceTierGroupOverrideOAuthRequestBuilders(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := &sdk.ForwardRequest{
+				req := &providerRequest{
 					Account: &sdk.Account{Credentials: map[string]string{"access_token": "test-oauth"}},
 					Body:    body,
 					Model:   "gpt-5.6-sol",

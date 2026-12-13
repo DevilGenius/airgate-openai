@@ -4,20 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
-	"net"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/test/bufconn"
-
-	pb "github.com/DevilGenius/airgate-sdk/protocol/proto"
-	sdkgrpc "github.com/DevilGenius/airgate-sdk/runtimego/grpc"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
@@ -107,67 +100,6 @@ func TestCompletedSSEWriteFailureKeepsUsage(t *testing.T) {
 	outcome, err := handleStreamResponse(&http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, failedCompletionWriter{httptest.NewRecorder()}, time.Now(), "")
 	if !errors.Is(err, io.ErrClosedPipe) || outcome.Kind != sdk.OutcomeStreamAborted || outcome.Usage == nil || outcome.Usage.OutputTokens != 7 {
 		t.Fatalf("write failure lost usage: kind=%v err=%v", outcome.Kind, err)
-	}
-}
-
-type closeAfterCompletionWriter struct {
-	*httptest.ResponseRecorder
-	cancel context.CancelFunc
-}
-
-func (w *closeAfterCompletionWriter) Flush() {
-	if strings.Contains(w.Body.String(), `"type":"response.completed"`) && strings.HasSuffix(w.Body.String(), "\n\n") {
-		w.cancel()
-	}
-}
-
-func TestOpenAICompletionAcrossGRPCPreservesUsage(t *testing.T) {
-	upstreamClosed := make(chan struct{}, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"hello"}`+"\n\n"+
-			`event: response.completed`+"\n"+`data: {"type":"response.completed","response":{"id":"resp_integration","status":"completed","model":"gpt-6-astra","usage":{"input_tokens":100,"output_tokens":7,"input_tokens_details":{"cached_tokens":20}}}}`+"\n\n")
-		w.(http.Flusher).Flush()
-		// Keep the response open. A correct plugin closes it at the terminal event.
-		<-r.Context().Done()
-		upstreamClosed <- struct{}{}
-	}))
-	t.Cleanup(upstream.Close)
-	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), transportPool: NewTransportPool()}
-	t.Cleanup(g.transportPool.CloseIdle)
-	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer()
-	pb.RegisterGatewayServiceServer(server, &sdkgrpc.GatewayGRPCServer{Impl: g})
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///openai-completion", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	adapter := &sdkgrpc.GatewayGRPCPlugin{}
-	client, err := adapter.GRPCClient(t.Context(), nil, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	w := &closeAfterCompletionWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
-	outcome, err := client.(sdk.GatewayPlugin).Forward(ctx, &sdk.ForwardRequest{
-		Account: &sdk.Account{ID: 9876, Type: "apikey", Platform: "openai", Credentials: map[string]string{"api_key": "test", "base_url": upstream.URL}},
-		Model:   "gpt-6-astra", Stream: true, Writer: w, Body: []byte(`{"model":"gpt-6-astra","stream":true,"input":"hello"}`),
-		Headers: http.Header{"X-Forwarded-Path": {"/v1/responses"}, "X-Forwarded-Method": {"POST"}},
-	})
-	if err != nil || outcome.Kind != sdk.OutcomeSuccess || outcome.Usage == nil || outcome.Usage.OutputTokens != 7 || outcome.Usage.InputTokens != 80 || outcome.Usage.CachedInputTokens != 20 {
-		t.Fatalf("completed response lost accounting across gRPC: kind=%v usage=%+v err=%v", outcome.Kind, outcome.Usage, err)
-	}
-	if ctx.Err() != context.Canceled {
-		t.Fatal("downstream did not cancel on receipt of completion")
-	}
-	select {
-	case <-upstreamClosed:
-	case <-time.After(time.Second):
-		t.Fatal("upstream not closed after completion")
 	}
 }
 

@@ -22,14 +22,14 @@ const bpsCompleted = `data: {"type":"response.completed","response":{"id":"resp_
 
 `
 
-func bpsRequest() *sdk.ForwardRequest {
-	return &sdk.ForwardRequest{Account: &sdk.Account{ID: 41, Credentials: map[string]string{"access_token": "test-token", "chatgpt_account_id": "account-test"}}, Model: "gpt-5.6-sol",
+func bpsRequest() *providerRequest {
+	return &providerRequest{Account: &sdk.Account{ID: 41, Credentials: map[string]string{"access_token": "test-token", "chatgpt_account_id": "account-test"}}, Model: "gpt-5.6-sol",
 		Body:    []byte(`{"model":"gpt-5.6-sol","input":[{"role":"user","content":"hi"}]}`),
 		Headers: http.Header{basispointsSettingHeader: {"true"}, "X-Airgate-Api-Key-Id": {"11"}}}
 }
 
 // Route the fixed production URL to a local TLS fixture; tests never contact BPS.
-func bpsGateway(t testing.TB, req *sdk.ForwardRequest, serve http.HandlerFunc) *OpenAIGateway {
+func bpsGateway(t testing.TB, req *providerRequest, serve http.HandlerFunc) *OpenAIGateway {
 	t.Helper()
 	server := httptest.NewTLSServer(serve)
 	t.Cleanup(server.Close)

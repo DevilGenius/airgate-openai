@@ -9,7 +9,7 @@ import (
 // applyForwardOutcomePolicies is the single post-forward policy boundary.
 // Transport and response handlers return protocol-level outcomes; account and
 // routing policies are normalized here before Core observes the result.
-func applyForwardOutcomePolicies(logger *slog.Logger, req *sdk.ForwardRequest, outcome sdk.ForwardOutcome) sdk.ForwardOutcome {
+func applyForwardOutcomePolicies(logger *slog.Logger, req *providerRequest, outcome sdk.ForwardOutcome) sdk.ForwardOutcome {
 	cooledOutcome, applied := applyOAuthModelEntitlementCooldown(req, outcome)
 	if !applied {
 		return outcome
@@ -19,7 +19,7 @@ func applyForwardOutcomePolicies(logger *slog.Logger, req *sdk.ForwardRequest, o
 		accountID := int64(0)
 		model := ""
 		if req != nil {
-			model = firstNonEmptyString(req.DispatchPlan.UpstreamModel(), req.Model)
+			model = req.Model
 			if req.Account != nil {
 				accountID = req.Account.ID
 			}

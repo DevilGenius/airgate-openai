@@ -39,20 +39,16 @@ func redactURL(rawURL string) string {
 // ──────────────────────────────────────────────────────
 
 // forwardHTTP 根据账号凭证类型分发到不同转发模式
-func (g *OpenAIGateway) forwardHTTP(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardHTTP(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	// GET /v1/models：用插件内置模型清单本地返回。
 	if isModelsListingRequest(req) {
 		return buildLocalModelsResponse(), nil
 	}
 
-	if wireModel := req.DispatchPlan.UpstreamModel(); wireModel != "" {
-		req.Model = wireModel
-	}
-
 	// 统一预处理请求体。multipart 请求（images/edits 上传图片）body 是二进制，
 	// 不能按 JSON 处理否则会被 sjson 覆盖丢失数据。
 	reqMethod, reqPath := resolveAPIKeyRoute(req)
-	// Do not proxy arbitrary paths supplied by a direct Forward caller.
+	// Never proxy arbitrary paths supplied by a caller.
 	if !isOpenAIRoute(normalizeGatewayRequestPath(reqPath)) {
 		return sdk.ForwardOutcome{Kind: sdk.OutcomeClientError, Upstream: sdk.UpstreamResponse{
 			StatusCode: http.StatusNotFound, Body: openAIErrorJSON("invalid_request_error", "route_not_found", "unsupported OpenAI route"),
@@ -192,7 +188,7 @@ func prefersAsyncResponse(headers http.Header) bool {
 //  2. 回退到 resolveAPIKeyRoute 的兜底推断（空 body + 非 stream → /v1/models）
 //
 // 这保持了与 resolveAPIKeyRoute 一致的推断逻辑，避免两处判据漂移。
-func isModelsListingRequest(req *sdk.ForwardRequest) bool {
+func isModelsListingRequest(req *providerRequest) bool {
 	if req == nil {
 		return false
 	}
@@ -241,17 +237,17 @@ func buildLocalModelsResponse() sdk.ForwardOutcome {
 // API Key 模式：HTTP/SSE 直连上游
 // ──────────────────────────────────────────────────────
 
-func (g *OpenAIGateway) forwardAPIKey(ctx context.Context, req *sdk.ForwardRequest, reqServiceTier string) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardAPIKey(ctx context.Context, req *providerRequest, reqServiceTier string) (sdk.ForwardOutcome, error) {
 	_, path := resolveAPIKeyRoute(req)
 	if isImagesRequest(path) {
-		return forwardImageResponse(ctx, req, func(ctx context.Context, work *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+		return forwardImageResponse(ctx, req, func(ctx context.Context, work *providerRequest) (sdk.ForwardOutcome, error) {
 			return g.forwardAPIKeyRequest(ctx, work, reqServiceTier)
 		})
 	}
 	return g.forwardAPIKeyRequest(ctx, req, reqServiceTier)
 }
 
-func (g *OpenAIGateway) forwardAPIKeyRequest(ctx context.Context, req *sdk.ForwardRequest, reqServiceTier string) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardAPIKeyRequest(ctx context.Context, req *providerRequest, reqServiceTier string) (sdk.ForwardOutcome, error) {
 	start := time.Now()
 	account := req.Account
 	logger := sdk.LoggerFromContext(ctx)
@@ -260,8 +256,7 @@ func (g *OpenAIGateway) forwardAPIKeyRequest(ctx context.Context, req *sdk.Forwa
 	targetURL := buildAPIKeyURL(account, reqPath)
 	isImageReq := isImagesRequest(reqPath)
 	isImageEdit := isImagesEditRequest(reqPath)
-	// 图片请求的预处理（含 gpt-image-2.5 → gpt-image-2.5-sunburst 模型重路由）全部在图片模块里，
-	// 这里只负责把它的错误映射成客户端可见的响应。
+	// 图片模块负责写入 Core 选择的模型并归一化请求体。
 	imagesRespOpts, imagePrepErr := prepareAPIKeyImageRequest(ctx, req, reqPath)
 	if imagePrepErr != nil {
 		if errors.Is(imagePrepErr, errImageProcessingBusy) {
@@ -428,7 +423,7 @@ func (g *OpenAIGateway) forwardAPIKeyRequest(ctx context.Context, req *sdk.Forwa
 
 func (g *OpenAIGateway) forwardAPIKeyAttempt(
 	ctx context.Context,
-	req *sdk.ForwardRequest,
+	req *providerRequest,
 	reqMethod, reqPath, targetURL string,
 	body []byte,
 	headers http.Header,
@@ -727,7 +722,7 @@ func enrichModelsResponse(resp *http.Response) *http.Response {
 // ──────────────────────────────────────────────────────
 
 // forwardOAuth 使用 WebSocket 连接上游，将响应以 SSE 格式写回客户端
-func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, error) {
 	if outcome, used, err := g.tryBasispointsOAuth(ctx, req); used {
 		return outcome, err
 	}
@@ -857,8 +852,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 		lastResponsesSilent *responsesSilentHandler
 	)
 
-	currentModel := req.Model
-	runAttempt := func(msg []byte, w http.ResponseWriter, attemptModel string) (WSResult, error) {
+	runAttempt := func(msg []byte, w http.ResponseWriter) (WSResult, error) {
 		if err := writeWebSocketJSON(conn, json.RawMessage(msg)); err != nil {
 			return WSResult{}, fmt.Errorf("发送 WebSocket 消息失败: %w", err)
 		}
@@ -870,7 +864,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 		switch {
 		case isChatCompletions && req.Stream:
 			writer := newChatCompletionsStreamWriter(
-				w, attemptModel, account.ID, session.SessionKey, chatStreamInclude, start,
+				w, req.Model, account.ID, session.SessionKey, chatStreamInclude, start,
 			)
 			lastChatWriter = writer
 			handler = writer
@@ -921,7 +915,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 	}
 
 	delegatedRecoveryApplied := delegatedContinuationRecoveryApplied(createMsg, req.Headers)
-	result, err := runAttempt(createMsg, w, currentModel)
+	result, err := runAttempt(createMsg, w)
 	if err != nil {
 		logger.Warn("upstream_request_failed",
 			sdk.LogFieldAccountID, account.ID,
@@ -944,7 +938,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 			cfg.Headers = refreshedHeaders
 			if refreshedConn, _, dialErr := DialWebSocket(ctx, cfg); dialErr == nil {
 				conn = refreshedConn
-				result, err = runAttempt(createMsg, w, currentModel)
+				result, err = runAttempt(createMsg, w)
 			} else {
 				err = dialErr
 			}
@@ -977,7 +971,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 				"session", session.SessionKey,
 			)
 			clearSessionStateResponseID(session.SessionKey)
-			result, err = runAttempt(retryMsg, w, currentModel)
+			result, err = runAttempt(retryMsg, w)
 			if err != nil {
 				logger.Warn("upstream_request_failed",
 					sdk.LogFieldAccountID, account.ID,
@@ -999,7 +993,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 				"session", session.SessionKey,
 			)
 			clearSessionStateResponseID(session.SessionKey)
-			result, err = runAttempt(retryMsg, w, currentModel)
+			result, err = runAttempt(retryMsg, w)
 			if err != nil {
 				logger.Warn("upstream_request_failed",
 					sdk.LogFieldAccountID, account.ID,
@@ -1040,7 +1034,7 @@ func (g *OpenAIGateway) forwardOAuth(ctx context.Context, req *sdk.ForwardReques
 	}
 
 	usage := newTokenUsage(
-		firstNonEmptyString(result.Model, currentModel),
+		firstNonEmptyString(result.Model, req.Model),
 		result.ServiceTier,
 		result.InputTokens,
 		result.OutputTokens,

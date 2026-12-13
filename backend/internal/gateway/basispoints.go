@@ -20,14 +20,14 @@ import (
 
 const basispointsSettingHeader = "X-Airgate-Plugin-Openai-Basispoints"
 
-func basispointsEnabled(req *sdk.ForwardRequest) bool {
+func basispointsEnabled(req *providerRequest) bool {
 	return req != nil && req.Account != nil &&
 		strings.EqualFold(strings.TrimSpace(req.Headers.Get(basispointsSettingHeader)), "true") &&
 		req.Account.Credentials["api_key"] == "" &&
 		isOpenAIOAuthCredentials(req.Account.Credentials) && !isOpenAIAgentIdentityAccount(req.Account)
 }
 
-func basispointsIdentity(req *sdk.ForwardRequest, body []byte) string {
+func basispointsIdentity(req *providerRequest, body []byte) string {
 	// Include both tenant and account identities. Hash client-controlled values to
 	// avoid delimiter collisions and keep identity seeds bounded. Do not use native
 	// previous_response_id/session state: BPS always receives expanded history.
@@ -56,7 +56,7 @@ func (b *basispointsBody) Close() error {
 // openBasispoints returns used=false when BAS is disabled or its model access
 // has changed. Callers then continue on native OAuth with the same account.
 // Other conversion and upstream errors remain on the BAS path.
-func (g *OpenAIGateway) openBasispoints(ctx context.Context, req *sdk.ForwardRequest, body []byte) (*http.Response, bool, error) {
+func (g *OpenAIGateway) openBasispoints(ctx context.Context, req *providerRequest, body []byte) (*http.Response, bool, error) {
 	if !basispointsEnabled(req) {
 		return nil, false, nil
 	}
@@ -114,7 +114,7 @@ func (g *OpenAIGateway) openBasispoints(ctx context.Context, req *sdk.ForwardReq
 // Inspect only rejected HTTP responses, before any output reaches the client.
 // Returning used=false lets the existing native path run once without mutating
 // the request, changing accounts, or persisting an account-wide BAS disablement.
-func basispointsErrorResponse(ctx context.Context, req *sdk.ForwardRequest, resp *http.Response) (*http.Response, bool, error) {
+func basispointsErrorResponse(ctx context.Context, req *providerRequest, resp *http.Response) (*http.Response, bool, error) {
 	body, err := readLimitedErrorBody(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
@@ -170,7 +170,7 @@ func basispointsHTTPFailure(resp *http.Response, start time.Time) sdk.ForwardOut
 	return outcome
 }
 
-func (g *OpenAIGateway) tryBasispointsOAuth(ctx context.Context, req *sdk.ForwardRequest) (sdk.ForwardOutcome, bool, error) {
+func (g *OpenAIGateway) tryBasispointsOAuth(ctx context.Context, req *providerRequest) (sdk.ForwardOutcome, bool, error) {
 	if !basispointsEnabled(req) {
 		return sdk.ForwardOutcome{}, false, nil
 	}
@@ -273,7 +273,7 @@ func (g *OpenAIGateway) tryBasispointsOAuth(ctx context.Context, req *sdk.Forwar
 
 // Adapt client protocols to Responses while retaining fields needed by the BAS
 // converter. PrepareRequest alone owns BAS compatibility and wire-field filtering.
-func basispointsResponsesBody(req *sdk.ForwardRequest) ([]byte, error) {
+func basispointsResponsesBody(req *providerRequest) ([]byte, error) {
 	body, err := wrapAsResponsesAPIWithTier(req.Body, req.Model, resolveOpenAIRequestServiceTier(req.Body, req.Headers))
 	if err != nil {
 		return nil, err

@@ -23,7 +23,7 @@ import (
 // isChatCompletionsRequest 判断客户端请求的是不是 /v1/chat/completions。
 // 优先看 X-Forwarded-Path（由 core 透传的原始路径），回退到请求体特征：
 // 优先使用已声明的请求路径。
-func isChatCompletionsRequest(req *sdk.ForwardRequest) bool {
+func isChatCompletionsRequest(req *providerRequest) bool {
 	if req == nil {
 		return false
 	}

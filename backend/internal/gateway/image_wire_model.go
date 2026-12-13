@@ -11,12 +11,9 @@ import (
 )
 
 // applyImageWireModel only serializes Core's decision. No aliases or defaults.
-func applyImageWireModel(req *sdk.ForwardRequest) error {
+func applyImageWireModel(req *providerRequest) error {
 	if req == nil {
 		return fmt.Errorf("image request is required")
-	}
-	if wire := req.DispatchPlan.UpstreamModel(); wire != "" {
-		req.Model = wire
 	}
 	if req.Model == "" {
 		return fmt.Errorf("image wire model is required")
@@ -26,7 +23,7 @@ func applyImageWireModel(req *sdk.ForwardRequest) error {
 
 // rewriteImageModelField 就地改写请求体里的 model 字段。
 // multipart（/v1/images/edits）需要重建 body，boundary 会变，因此同步更新 Content-Type 与 Content-Length。
-func rewriteImageModelField(req *sdk.ForwardRequest, target string) error {
+func rewriteImageModelField(req *providerRequest, target string) error {
 	contentType := req.Headers.Get("Content-Type")
 	if isMultipartContentType(contentType) {
 		body, nextContentType, err := setMultipartTextField(req.Body, contentType, "model", target)

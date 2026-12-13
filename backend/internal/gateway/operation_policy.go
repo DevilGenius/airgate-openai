@@ -11,7 +11,7 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
-func enforceOperationPolicies(req *sdk.ForwardRequest, reqPath string) (sdk.ForwardOutcome, bool) {
+func enforceOperationPolicies(req *providerRequest, reqPath string) (sdk.ForwardOutcome, bool) {
 	if req == nil {
 		return sdk.ForwardOutcome{}, false
 	}

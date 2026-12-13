@@ -4,20 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
-	"net"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/test/bufconn"
-
-	pb "github.com/DevilGenius/airgate-sdk/protocol/proto"
-	sdkgrpc "github.com/DevilGenius/airgate-sdk/runtimego/grpc"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
@@ -44,8 +37,8 @@ func (w *imageOwnerWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func imageOwnerRequest(w http.ResponseWriter) *sdk.ForwardRequest {
-	return &sdk.ForwardRequest{Stream: true, Writer: w, Body: []byte(`{"model":"gpt-image-2","stream":true}`), Headers: http.Header{"X-Forwarded-Path": {"/v1/images/generations"}, "Content-Type": {"application/json"}}, Account: &sdk.Account{Credentials: map[string]string{"api_key": "test"}}}
+func imageOwnerRequest(w http.ResponseWriter) *providerRequest {
+	return &providerRequest{Stream: true, Writer: w, Body: []byte(`{"model":"gpt-image-2","stream":true}`), Headers: http.Header{"X-Forwarded-Path": {"/v1/images/generations"}, "Content-Type": {"application/json"}}, Account: &sdk.Account{Credentials: map[string]string{"api_key": "test"}}}
 }
 
 func imageOwnerSuccess() sdk.ForwardOutcome {
@@ -63,7 +56,7 @@ func TestImageResponseOwnsPingAndCompletion(t *testing.T) {
 		close(pinged)
 	}
 	go func() { <-started; ticks <- time.Now(); <-pinged; close(finish) }()
-	out, err := runImageResponse(t.Context(), req, func(_ context.Context, work *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(t.Context(), req, func(_ context.Context, work *providerRequest) (sdk.ForwardOutcome, error) {
 		if work.Writer != nil {
 			return sdk.ForwardOutcome{}, errors.New("worker received Writer")
 		}
@@ -91,7 +84,7 @@ func TestImageResponseOwnsPingAndCompletion(t *testing.T) {
 
 func TestImageResponseFailureBeforePingDoesNotCommit(t *testing.T) {
 	w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder()}
-	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 		return sdk.ForwardOutcome{Kind: sdk.OutcomeAccountRateLimited, Upstream: sdk.UpstreamResponse{StatusCode: 429, Body: []byte(`{"error":"limit"}`)}}, nil
 	}, nil)
 	if err != nil || out.Kind != sdk.OutcomeAccountRateLimited || out.Upstream.StatusCode != 429 || out.FailoverScope == sdk.FailoverScopeTerminal || w.Body.Len() != 0 || w.marked || len(w.Header()) != 0 {
@@ -105,7 +98,7 @@ func TestImageResponseFailureAfterPingIsSanitizedAndTerminal(t *testing.T) {
 		ticks := make(chan time.Time)
 		w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder(), ping: func() { close(pinged) }}
 		go func() { <-started; ticks <- time.Now(); <-pinged; close(finish) }()
-		out, _ := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+		out, _ := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 			close(started)
 			<-finish
 			if safety {
@@ -128,7 +121,7 @@ func TestImageResponseCancellationAllowsLateResultWithoutLateWrite(t *testing.T)
 	started, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder()}
 	go func() { <-started; cancel() }()
-	out, err := runImageResponse(ctx, imageOwnerRequest(w), func(ctx context.Context, work *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(ctx, imageOwnerRequest(w), func(ctx context.Context, work *providerRequest) (sdk.ForwardOutcome, error) {
 		if work.Writer != nil {
 			return sdk.ForwardOutcome{}, errors.New("worker received Writer")
 		}
@@ -157,7 +150,7 @@ func TestImageResponsePingWriteErrorCancelsGeneration(t *testing.T) {
 	ticks := make(chan time.Time)
 	w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: io.ErrClosedPipe}
 	go func() { <-started; ticks <- time.Now() }()
-	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(ctx context.Context, _ *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(ctx context.Context, _ *providerRequest) (sdk.ForwardOutcome, error) {
 		close(started)
 		<-ctx.Done()
 		close(canceled)
@@ -175,7 +168,7 @@ func TestImageResponsePingWriteErrorCancelsGeneration(t *testing.T) {
 
 func TestImageResponseFinalWriteErrorRetainsUsage(t *testing.T) {
 	w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: io.ErrClosedPipe}
-	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 		return imageOwnerSuccess(), nil
 	}, nil)
 	if !errors.Is(err, io.ErrClosedPipe) || out.Kind != sdk.OutcomeStreamAborted || out.Usage == nil || out.Usage.OutputTokens != 7 || out.Usage.OutputCost != 0.2 {
@@ -185,7 +178,7 @@ func TestImageResponseFinalWriteErrorRetainsUsage(t *testing.T) {
 
 func TestImageResponseOversizedFinalBodyKeepsUsage(t *testing.T) {
 	w := &imageOwnerWriter{ResponseRecorder: httptest.NewRecorder()}
-	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) {
+	out, err := runImageResponse(t.Context(), imageOwnerRequest(w), func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) {
 		out := imageOwnerSuccess()
 		out.Upstream.Body = make([]byte, sdk.MaxBufferedResponseBytes+1)
 		return out, nil
@@ -201,56 +194,5 @@ func TestImageResponseRelaysWorkerPanicToRequestOwner(t *testing.T) {
 			t.Fatal("worker panic did not reach the request owner")
 		}
 	}()
-	_, _ = runImageResponse(t.Context(), imageOwnerRequest(httptest.NewRecorder()), func(context.Context, *sdk.ForwardRequest) (sdk.ForwardOutcome, error) { panic("image worker failed") }, nil)
-}
-
-type imageCompletionCancelWriter struct {
-	*httptest.ResponseRecorder
-	cancel context.CancelFunc
-}
-
-func (w *imageCompletionCancelWriter) Flush() {
-	if strings.Contains(w.Body.String(), "image_generation.completed") && strings.HasSuffix(w.Body.String(), "\n\n") {
-		w.cancel()
-	}
-}
-
-func TestImageResponseAcrossGRPCSurvivesCompletionCancel(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"gpt-image-2","size":"1024x1024","data":[{"b64_json":"image"}],"usage":{"input_tokens":10}}`)
-	}))
-	t.Cleanup(upstream.Close)
-	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), transportPool: NewTransportPool()}
-	t.Cleanup(g.transportPool.CloseIdle)
-	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer()
-	pb.RegisterGatewayServiceServer(server, &sdkgrpc.GatewayGRPCServer{Impl: g})
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///image-owner", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	adapter := &sdkgrpc.GatewayGRPCPlugin{}
-	client, err := adapter.GRPCClient(t.Context(), nil, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	w := &imageCompletionCancelWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
-	req := imageOwnerRequest(w)
-	req.Headers.Set("X-Airgate-Operation-Images-Generate", "true")
-	req.Account = &sdk.Account{ID: 9877, Type: "apikey", Platform: "openai", Credentials: map[string]string{"api_key": "test", "base_url": upstream.URL}}
-	req.Model = "gpt-image-2"
-	req.Body = []byte(`{"model":"gpt-image-2","prompt":"hello","stream":true}`)
-	out, err := client.(sdk.GatewayPlugin).Forward(ctx, req)
-	if err != nil || out.Kind != sdk.OutcomeSuccess || out.Usage == nil || out.Usage.Model != "gpt-image-2" || out.Usage.OutputCost <= 0 {
-		t.Fatalf("image completion lost usage: %+v %v", out, err)
-	}
-	if ctx.Err() != context.Canceled || !strings.Contains(w.Body.String(), "image_generation.completed") {
-		t.Fatal("fixture did not cancel on terminal image output")
-	}
+	_, _ = runImageResponse(t.Context(), imageOwnerRequest(httptest.NewRecorder()), func(context.Context, *providerRequest) (sdk.ForwardOutcome, error) { panic("image worker failed") }, nil)
 }
