@@ -60,7 +60,13 @@ func (s responseStop) outputLimitReached() bool {
 
 type responseEvent struct {
 	usageEnvelope
-	Type string `json:"type"`
+	Type  string         `json:"type"`
+	Error jsontext.Value `json:"error"`
+}
+
+func (e responseEvent) failed() bool {
+	return len(e.Error) != 0 && string(e.Error) != "null" || e.Type == "error" ||
+		e.Type == "response.failed" || e.Type == "response.incomplete" && !e.outputLimitReached()
 }
 
 func (e responseEvent) outputLimitReached() bool {
@@ -231,9 +237,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !state.outputLimitReached() {
 			cacheNativeSafetyRejection(ctx, data)
 			if result.Usage == nil && nativeContextRejected(data) {
-				return contextRejection(result.Timing), nil
+				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
-			return result, errors.New("upstream returned an unsuccessful generation")
+			return result.WithUpstreamError(data), errors.New("upstream returned an unsuccessful generation")
 		}
 		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
 			result.Timing.FirstTokenMs = result.Timing.FirstEventMs
@@ -260,7 +266,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		}
 		if !terminal && len(payload) > 0 {
 			if !emitted && bytes.Contains(payload, []byte(`"error"`)) && nativeContextRejected(payload) {
-				return contextRejection(result.Timing), nil
+				return contextRejection(result.Timing).WithUpstreamError(payload), nil
 			}
 			if req.Protocol == "chat" && result.Timing.FirstTokenMs == 0 {
 				result.Timing.Observe(start, isChatCompletionsOutput(payload))
@@ -276,16 +282,15 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			if usage != nil {
 				result.Usage = usage
 			}
+			if event.failed() {
+				cacheNativeSafetyRejection(ctx, payload)
+				return result.WithUpstreamError(payload), errors.New("upstream generation failed")
+			}
 			if req.Protocol == "responses" {
 				if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 					result.Timing.Observe(start, isResponseOutputEvent(event.Type, payload))
 				}
-				limitReached := event.outputLimitReached()
-				if event.Type == "response.failed" || event.Type == "error" || event.Type == "response.incomplete" && !limitReached {
-					cacheNativeSafetyRejection(ctx, payload)
-					return result, errors.New("upstream generation failed")
-				}
-				terminal = event.Type == "response.completed" || limitReached
+				terminal = event.Type == "response.completed" || event.outputLimitReached()
 			}
 		}
 		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {

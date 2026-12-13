@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DevilGenius/airgate-sdk/execution"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
@@ -866,7 +867,7 @@ func (g *OpenAIGateway) refreshTokens(ctx context.Context, refreshToken, proxyUR
 		if msg == "" {
 			msg = fmt.Sprintf("刷新 token 失败: %d", resp.StatusCode)
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, execution.OAuthRefreshError(resp.StatusCode, body, fmt.Errorf("%s", msg))
 	}
 
 	return &tokens, nil

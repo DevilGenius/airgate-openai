@@ -12,6 +12,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
+	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
 func TestNativeContextRejectionAcrossTransports(t *testing.T) {
@@ -83,10 +84,29 @@ func TestNativeContextRejectionAcrossTransports(t *testing.T) {
 			result, err := (&OpenAIGateway{}).Execute(t.Context(), req, sink)
 			if err != nil || result.Validate() != nil || result.Status != execution.Failed || result.Evidence != execution.Rejected ||
 				result.Failure == nil || result.Failure.Class != execution.ContextExceeded || result.Failure.Message != contextTooLargeMessage ||
-				(tc.status >= 400 && result.Failure.HTTPStatus != tc.status) || calls.Load() != 1 || sink.Len() != 0 {
+				string(result.UpstreamErrorBody()) != tc.rejection || (tc.status >= 400 && result.Failure.HTTPStatus != tc.status) || calls.Load() != 1 || sink.Len() != 0 {
 				t.Fatalf("result=%+v failure=%+v err=%v sends=%d output=%q", result, result.Failure, err, calls.Load(), sink.String())
 			}
 		})
+	}
+}
+
+func TestNativeErrorEventIsNotEmittedAsOutput(t *testing.T) {
+	const body = `{"error":{"type":"server_error","message":"private provider detail"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+body+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	for _, iface := range []protocol.ID{"chat", "responses"} {
+		req := nativeExecutionRequest(server.URL)
+		req.Protocol = iface
+		req.Input.Native.Body = []byte(`{"stream":true}`)
+		sink := new(nativeExecutionSink)
+		result, err := (&OpenAIGateway{}).Execute(t.Context(), req, sink)
+		if err == nil || result.Validate() != nil || result.Evidence != execution.PossiblyExecuted || string(result.UpstreamErrorBody()) != body || sink.Len() != 0 {
+			t.Fatalf("%s: result=%+v err=%v output=%q", iface, result, err, sink.String())
+		}
 	}
 }
 

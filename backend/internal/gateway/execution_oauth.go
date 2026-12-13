@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"mime"
@@ -116,7 +115,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	}
 	credentials, err := g.nativeOAuthCredentials(ctx, req)
 	if err != nil {
-		return executionFailure(execution.NotSent, execution.Authentication, "OAuth credentials unavailable"), nil
+		return execution.OAuthFailure("OAuth credentials unavailable", err), nil
 	}
 	body["model"], _ = json.Marshal(req.Model)
 	body["store"] = jsontext.Value(`false`)
@@ -130,14 +129,14 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	start := time.Now()
 	headers := make(http.Header)
 	ensureRemoteCompactionV2Header(headers)
-	conn, response, err := DialWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs", Headers: headers})
+	conn, response, err := openWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs", Headers: headers})
 	if err != nil {
 		if response != nil {
 			if response.Body != nil {
-				_ = response.Body.Close()
+				defer func() { _ = response.Body.Close() }()
 			}
 			if response.StatusCode >= 400 {
-				failure := execution.HTTPFailure(response.StatusCode, response.Header)
+				failure := execution.ReadHTTPFailure(response)
 				failure.Evidence = execution.NotSent // no response.create frame sent
 				return failure, nil
 			}
@@ -206,37 +205,35 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		if err != nil {
 			return result, err
 		}
-		var event struct {
-			responseEvent
-			Error oauthParameterError `json:"error"`
-		}
+		var event responseEvent
 		if err := json.Unmarshal(data, &event); err != nil {
 			return result, err
 		}
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
-		limitReached := event.outputLimitReached()
-		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
+		if event.failed() {
 			cacheNativeSafetyRejection(ctx, data)
 			if !started && nativeContextRejected(data) {
-				return contextRejection(result.Timing), nil
+				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
-			if event.Type == "error" && !started && event.Error.unsupportedLimit() {
-				return unsupportedOAuthLimit(), nil
+			var problem oauthParameterError
+			if !started && event.Type == "error" && json.Unmarshal(event.Error, &problem) == nil {
+				switch {
+				case problem.unsupportedLimit():
+					return unsupportedOAuthLimit().WithUpstreamError(data), nil
+				case problem.Type == "usage_limit_reached" || problem.Code == "usage_limit_reached":
+					failure := executionFailure(execution.Rejected, execution.RateLimited, "OAuth account usage limit reached")
+					failure.Failure.Scope = execution.ScopeAccount
+					return failure.WithUpstreamError(data), nil
+				case problem.Type == "invalid_request_error":
+					return executionFailure(execution.Rejected, execution.InvalidRequest, "Codex rejected native request parameters").WithUpstreamError(data), nil
+				}
 			}
-			if event.Type == "error" && !started && (event.Error.Type == "usage_limit_reached" || event.Error.Code == "usage_limit_reached") {
-				failure := executionFailure(execution.Rejected, execution.RateLimited, "OAuth account usage limit reached")
-				failure.Failure.Scope = execution.ScopeAccount
-				return failure, nil
-			}
-			if event.Type == "error" && event.Error.Type == "invalid_request_error" && !started {
-				return executionFailure(execution.Rejected, execution.InvalidRequest, "Codex rejected native request parameters"), nil
-			}
-			return result, fmt.Errorf("OAuth generation did not complete: event=%s type=%s code=%s param=%s", event.Type, event.Error.Type, event.Error.Code, event.Error.Param)
+			return result.WithUpstreamError(data), errors.New("OAuth generation did not complete")
 		}
 		started = true
-		terminal := event.Type == "response.completed" || event.Type == "response.done" || limitReached
+		terminal := event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
 		if terminal || event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
 			usage, err := meter.measure(event.usageEnvelope, "responses")
 			if err != nil {

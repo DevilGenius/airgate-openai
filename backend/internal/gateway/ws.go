@@ -146,6 +146,15 @@ type WSEventHandler interface {
 
 // DialWebSocket establishes an upstream WebSocket connection and observes ctx cancellation.
 func DialWebSocket(ctx context.Context, cfg WSConfig) (*requesttrace.WebSocket, *http.Response, error) {
+	conn, resp, err := openWebSocket(ctx, cfg)
+	if err != nil {
+		err = formatWebSocketDialError(resp, err)
+	}
+	return conn, resp, err
+}
+
+// Native execution owns the raw handshake response and its classification.
+func openWebSocket(ctx context.Context, cfg WSConfig) (*requesttrace.WebSocket, *http.Response, error) {
 	targetURL := cfg.URL
 	if strings.TrimSpace(targetURL) == "" {
 		targetURL = ChatGPTWSURL
@@ -209,7 +218,7 @@ func dialWebSocket(ctx context.Context, targetURL, proxyURL string, headers http
 	if err != nil {
 		exchange := requesttrace.Record(ctx, sdk.OutboundRequestDiagnostic{Transport: "websocket", Method: http.MethodGet, URL: targetURL, Headers: headers})
 		exchange.WrapResponse(resp)
-		return nil, resp, formatWebSocketDialError(resp, err)
+		return nil, resp, err
 	}
 	configureWebSocketConn(conn)
 

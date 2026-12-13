@@ -241,6 +241,51 @@ func TestOAuthExplicitEndpointPreservesOutputLimit(t *testing.T) {
 	}
 }
 
+func TestNativeOAuthUpstreamErrorEvents(t *testing.T) {
+	for _, event := range []string{
+		`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account."}}`,
+		`{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected option: example"}}`,
+		`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"Original quota message"}}`,
+		`{"error":"upstream temporarily unavailable"}`,
+		`{"error":{"type":"server_error","message":"No event type"}}`,
+		`{"type":"error","status":500,"error":{"type":"server_error","message":"Provider failure"}}`,
+		`{"type":"response.failed","response":{"error":{"code":"custom_error","message":"Provider detail"}}}`,
+	} {
+		sink := &nativeExecutionSink{}
+		calls := 0
+		result, err := consumeNativeOAuth(t.Context(), sink, true, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+			calls++
+			if calls != 1 {
+				t.Fatal("read beyond terminal error")
+			}
+			return []byte(event), nil, nil
+		})
+		if got := string(result.UpstreamErrorBody()); got != event || sink.Len() != 0 || result.Status != execution.Failed || result.Validate() != nil {
+			t.Fatalf("event=%q capture=%q result=%+v err=%v output=%q", event, got, result, err, sink.String())
+		}
+	}
+}
+
+func TestNativeOAuthHTTPUpstreamError(t *testing.T) {
+	const problem = `{"error":{"type":"server_error","message":"Provider detail"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(problem))
+	}))
+	defer server.Close()
+	for _, scheme := range []string{"ws", "http"} {
+		req := nativeExecutionRequest(server.URL)
+		req.Protocol, req.Account.Type = "responses", "oauth"
+		req.Account.Credentials = map[string]string{"access_token": "access", "base_url": scheme + strings.TrimPrefix(server.URL, "http")}
+		req.Input.Native.Body = []byte(`{"input":"hello","stream":true}`)
+		result, err := (&OpenAIGateway{}).Execute(t.Context(), req, &nativeExecutionSink{})
+		if err != nil || result.Failure == nil || result.Failure.HTTPStatus != 500 || result.Failure.Class != execution.Transient ||
+			strings.Contains(result.Failure.Message, "Provider detail") || string(result.UpstreamErrorBody()) != problem {
+			t.Fatalf("%s: failure=%+v err=%v capture=%q", scheme, result.Failure, err, result.UpstreamErrorBody())
+		}
+	}
+}
+
 func TestNativeOAuthValidationRejectionIsNotUnknownUsage(t *testing.T) {
 	result, err := consumeNativeOAuth(context.Background(), &nativeExecutionSink{}, false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
 		return []byte(`{"type":"error","error":{"type":"invalid_request_error"}}`), nil, nil

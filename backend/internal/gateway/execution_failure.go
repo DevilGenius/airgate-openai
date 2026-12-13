@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"io"
 	"net/http"
 	"strings"
 
@@ -80,11 +79,8 @@ func contextRejection(timing execution.Timing) execution.Result {
 // Read the error body once for both API key and OAuth requests. Never retain
 // provider text in the journal or turn an ambiguous 5xx into a retryable rejection.
 func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bool) execution.Result {
-	result := execution.HTTPFailure(response.StatusCode, response.Header)
-	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
-		return result
-	}
+	result := execution.ReadHTTPFailure(response)
+	body := result.UpstreamErrorBody()
 	if response.Request != nil && response.StatusCode >= 400 && response.StatusCode < 500 {
 		cacheNativeSafetyRejection(response.Request.Context(), body)
 	}
@@ -101,7 +97,7 @@ func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bo
 				Error oauthParameterError `json:"error"`
 			}
 			if json.Unmarshal(body, &rejection) == nil && rejection.Error.unsupportedLimit() {
-				result = unsupportedOAuthLimit()
+				result = unsupportedOAuthLimit().WithUpstreamError(body)
 				result.Failure.HTTPStatus = response.StatusCode
 			}
 		}
