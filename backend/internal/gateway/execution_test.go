@@ -98,7 +98,7 @@ func TestNativeHTTPFailureScope(t *testing.T) {
 		{403, `{"error":{"code":"insufficient_quota"}}`, execution.QuotaExhausted, ""},
 		{403, `{"error":{"code":"quota_information_unavailable"}}`, execution.Authentication, ""},
 	} {
-		result := nativeHTTPFailure(&http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))})
+		result := nativeHTTPFailure(&http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, "responses", false)
 		if result.Validate() != nil || result.Failure.Class != tc.class || result.Failure.Scope != tc.scope || result.Failure.HTTPStatus != tc.status {
 			t.Fatal(tc, result.Failure)
 		}

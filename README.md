@@ -79,6 +79,8 @@ WebSocket 会话也会协商此能力。客户端收集 `response.output_item.do
 `compaction` 项并等待 `response.completed`；将返回的完整输出窗口连同新用户消息
 作为下一轮 `input`，原样保留 `encrypted_content`。收到 HTTP 200 本身不表示压缩完成。
 
+在原生执行接口 `Execute` 中，压缩和普通生成请求共用上下文超限判断。上游在生成前明确拒绝请求时，插件返回 `ContextExceeded`，由现有路由和尝试预算决定是否继续。插件不自行换模型，也不额外重发。单纯的 HTTP 413、输出达到 `max_output_tokens`、已经产生输出或用量，都不会触发该回退信号。
+
 不再注册独立 `/responses/compact` 端点，也不再识别 `-openai-compact` 模型后缀。
 
 ## 请求与响应限制

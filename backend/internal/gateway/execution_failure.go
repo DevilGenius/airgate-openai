@@ -1,0 +1,110 @@
+package gateway
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
+	"github.com/DevilGenius/airgate-sdk/protocol"
+)
+
+// Native execution reports a provider rejection, never a fallback model. Unlike
+// the legacy display classifier, generic 413s and token-limit text are not
+// evidence that the model's input window was exceeded.
+func nativeContextRejected(data []byte) bool {
+	type rejection struct {
+		Code    string            `json:"code"`
+		Type    string            `json:"type"`
+		Status  string            `json:"status"`
+		Usage   json.RawMessage   `json:"usage"`
+		Output  []json.RawMessage `json:"output"`
+		Choices []json.RawMessage `json:"choices"`
+		Error   struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	var event struct {
+		rejection
+		Response *rejection `json:"response"`
+	}
+	if json.Unmarshal(data, &event) != nil {
+		return false
+	}
+	for _, part := range []*rejection{&event.rejection, event.Response} {
+		if part == nil {
+			continue
+		}
+		if part.Status != "" && part.Status != "failed" || len(part.Output) != 0 || len(part.Choices) != 0 || len(part.Usage) != 0 && string(part.Usage) != "null" {
+			return false
+		}
+	}
+	problem := event.Error
+	switch event.Type {
+	case "response.failed":
+		if event.Response == nil {
+			return false
+		}
+		problem = event.Response.Error
+	case "error":
+		if problem.Code == "" {
+			problem.Code = event.Code
+		}
+	case "", "response":
+	default:
+		return false
+	}
+	if problem.Type != "" && problem.Type != "invalid_request_error" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(problem.Code)) {
+	case "context_length_exceeded", "context_window_exceeded", "context_too_large", "context_exceeded", "input_too_long":
+		return true
+	}
+	return false
+}
+
+func contextRejection(timing execution.Timing) execution.Result {
+	result := executionFailure(execution.Rejected, execution.ContextExceeded, contextTooLargeMessage)
+	result.Timing = timing
+	return result
+}
+
+// Read the error body once for both API key and OAuth requests. Never retain
+// provider text in the journal or turn an ambiguous 5xx into a retryable rejection.
+func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bool) execution.Result {
+	result := execution.HTTPFailure(response.StatusCode, response.Header)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	if err != nil {
+		return result
+	}
+	switch response.StatusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		if iface != "chat" && iface != "responses" {
+			return result
+		}
+		if nativeContextRejected(body) {
+			result.Failure.Class = execution.ContextExceeded
+			result.Failure.Message = contextTooLargeMessage
+		} else if oauthLimit && response.StatusCode == http.StatusBadRequest {
+			var rejection struct {
+				Error oauthParameterError `json:"error"`
+			}
+			if json.Unmarshal(body, &rejection) == nil && rejection.Error.unsupportedLimit() {
+				result = unsupportedOAuthLimit()
+				result.Failure.HTTPStatus = response.StatusCode
+			}
+		}
+	case http.StatusPaymentRequired, http.StatusForbidden:
+		if hasQuotaExhaustionCode(body) {
+			result.Failure.Class = execution.QuotaExhausted
+		}
+	default:
+		if response.StatusCode >= 500 && isOverloadedText(string(body)) {
+			result.Failure.Scope = execution.ScopeModelFamily
+		}
+	}
+	return result
+}

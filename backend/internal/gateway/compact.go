@@ -12,19 +12,11 @@ const remoteCompactionV2Feature = "remote_compaction_v2"
 
 // Compaction uses the normal Responses transport with a terminal input trigger.
 func isResponsesCompactionRequest(path string, body []byte) bool {
-	if !isResponsesRequestPath(path) {
-		return false
-	}
-	input := gjson.GetBytes(body, "input")
-	if !input.IsArray() {
-		return false
-	}
-	for _, item := range input.Array() {
-		if item.Get("type").String() == "compaction_trigger" {
-			return true
-		}
-	}
-	return false
+	return isResponsesRequestPath(path) && hasCompactionTrigger(body)
+}
+
+func hasCompactionTrigger(body []byte) bool {
+	return gjson.GetBytes(body, `input.#(type=="compaction_trigger")`).Exists()
 }
 
 // Advertise compaction support for the whole Codex session, including replay.

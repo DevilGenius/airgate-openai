@@ -127,7 +127,9 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		return g.executeOAuthSSE(ctx, req, sink, stream, credentials, base, body)
 	}
 	start := time.Now()
-	conn, response, err := DialWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs"})
+	headers := make(http.Header)
+	ensureRemoteCompactionV2Header(headers)
+	conn, response, err := DialWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs", Headers: headers})
 	if err != nil {
 		if response != nil {
 			if response.Body != nil {
@@ -144,13 +146,8 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	var timing execution.Timing
 	timing.Dialed(start)
 	defer func() { _ = conn.Close() }()
-	body["model"], _ = json.Marshal(req.Model)
 	body["type"] = json.RawMessage(`"response.create"`)
-	body["store"] = json.RawMessage(`false`)
 	delete(body, "stream")
-	if _, ok := body["instructions"]; !ok {
-		body["instructions"] = json.RawMessage(`""`)
-	}
 	if err := conn.SetWriteDeadline(minNativeDeadline(req.Deadline, 30*time.Second)); err != nil {
 		return executionFailure(execution.NotSent, execution.Transient, "WebSocket deadline failed"), err
 	}
@@ -221,6 +218,9 @@ func consumeNativeOAuth(ctx context.Context, sink execution.Sink, stream bool, s
 		}
 		limitReached := event.Type == "response.incomplete" && outputLimitReached(event.Response)
 		if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" && !limitReached {
+			if !started && nativeContextRejected(data) {
+				return contextRejection(result.Timing), nil
+			}
 			if event.Type == "error" && !started && event.Error.unsupportedLimit() {
 				return unsupportedOAuthLimit(), nil
 			}
@@ -334,6 +334,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Accept", "text/event-stream")
 	upstream.Header.Set("originator", "codex_cli_rs")
+	ensureRemoteCompactionV2Header(upstream.Header)
 	if account := credentials["chatgpt_account_id"]; account != "" {
 		upstream.Header.Set("ChatGPT-Account-ID", account)
 	}
@@ -347,16 +348,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if response.StatusCode == http.StatusBadRequest && body["max_output_tokens"] != nil {
-			var rejection struct {
-				Error oauthParameterError `json:"error"`
-			}
-			if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&rejection) == nil && rejection.Error.unsupportedLimit() {
-				return unsupportedOAuthLimit(), nil
-			}
-			return execution.HTTPFailure(response.StatusCode, response.Header), nil
-		}
-		return nativeHTTPFailure(response), nil
+		return nativeHTTPFailure(response, req.Protocol, body["max_output_tokens"] != nil), nil
 	}
 	contentType := response.Header.Get("Content-Type")
 	// Some Codex edges omit Content-Type. Still require valid native events and

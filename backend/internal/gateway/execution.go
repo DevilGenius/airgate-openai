@@ -145,6 +145,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if beta := req.Input.Native.Headers["openai-beta"]; beta != "" {
 		upstream.Header.Set("OpenAI-Beta", beta)
 	}
+	if req.Protocol == "responses" && hasCompactionTrigger(encoded) {
+		ensureRemoteCompactionV2Header(upstream.Header)
+	}
 	if stream {
 		upstream.Header.Set("Accept", "text/event-stream")
 	}
@@ -171,7 +174,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		failure := nativeHTTPFailure(response)
+		failure := nativeHTTPFailure(response, req.Protocol, false)
 		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
 			failure.Failure.Class = execution.Unsupported
 		}
@@ -210,6 +213,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			return result, err
 		}
 		if (len(state.Error) > 0 && string(state.Error) != "null") || state.Status == "failed" || state.Status == "incomplete" && !outputLimitReached(data) {
+			if result.Usage == nil && nativeContextRejected(data) {
+				return contextRejection(result.Timing), nil
+			}
 			return result, errors.New("upstream returned an unsuccessful generation")
 		}
 		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
@@ -222,6 +228,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	}
 	reader := generation.NewSSEReader(response.Body)
 	var meter apiMeter
+	emitted := false
 	for {
 		frame, payload, err := reader.Read()
 		if err == io.EOF {
@@ -235,6 +242,9 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			return result, errors.New("responses stream missing response.completed")
 		}
 		if !terminal && len(payload) > 0 {
+			if !emitted && bytes.Contains(payload, []byte(`"error"`)) && nativeContextRejected(payload) {
+				return contextRejection(result.Timing), nil
+			}
 			if req.Protocol == "chat" && result.Timing.FirstTokenMs == 0 {
 				result.Timing.Observe(start, isChatCompletionsOutput(payload))
 			}
@@ -266,28 +276,11 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
 			return result, err
 		}
+		emitted = true
 		if terminal {
 			return result, nil
 		}
 	}
-}
-
-// Only explicit provider signals can narrow a 5xx to a model family or
-// distinguish exhausted quota from a temporary permission failure. Never
-// propagate an upstream response body into credential state or the journal.
-func nativeHTTPFailure(response *http.Response) execution.Result {
-	result := execution.HTTPFailure(response.StatusCode, response.Header)
-	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
-		return result
-	}
-	switch {
-	case response.StatusCode >= 500 && isOverloadedText(string(body)):
-		result.Failure.Scope = execution.ScopeModelFamily
-	case (response.StatusCode == 402 || response.StatusCode == 403) && hasQuotaExhaustionCode(body):
-		result.Failure.Class = execution.QuotaExhausted
-	}
-	return result
 }
 
 func validateNativeTokenRequest(body map[string]json.RawMessage) error {
