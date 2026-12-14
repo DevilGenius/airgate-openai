@@ -49,30 +49,32 @@ func (g *OpenAIGateway) nativeOAuthCredentials(ctx context.Context, req executio
 			}
 		}
 	}
-	if expiry != "" {
+	refresh := req.RefreshCredentials
+	if !refresh && expiry != "" {
 		expires, err := time.Parse(time.RFC3339, expiry)
 		if err != nil {
 			return nil, errors.New("invalid token expiry")
 		}
-		if time.Until(expires) < 3*time.Minute {
-			if credentials["refresh_token"] == "" {
-				return nil, errors.New("expired OAuth credentials")
-			}
-			tokens, err := g.refreshTokens(ctx, credentials["refresh_token"], req.Account.ProxyURL, credentials["client_id"])
-			if err != nil {
-				return nil, err
-			}
-			if tokens.AccessToken == "" || tokens.ExpiresIn <= 0 {
-				return nil, errors.New("invalid refreshed credentials")
-			}
-			credentials["access_token"] = tokens.AccessToken
-			if tokens.RefreshToken != "" {
-				credentials["refresh_token"] = tokens.RefreshToken
-			}
-			credentials["access_token_expires_at"] = time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
-			if err := sdk.PersistCredentials(ctx, g.ctx, id, req.Account.Credentials, credentials); err != nil {
-				return nil, err
-			}
+		refresh = time.Until(expires) < 3*time.Minute
+	}
+	if refresh {
+		if strings.TrimSpace(credentials["refresh_token"]) == "" {
+			return nil, errors.New("expired OAuth credentials")
+		}
+		tokens, err := g.refreshTokens(ctx, credentials["refresh_token"], req.Account.ProxyURL, credentials["client_id"])
+		if err != nil {
+			return nil, err
+		}
+		if tokens.AccessToken == "" || tokens.ExpiresIn <= 0 {
+			return nil, errors.New("invalid refreshed credentials")
+		}
+		credentials["access_token"] = tokens.AccessToken
+		if tokens.RefreshToken != "" {
+			credentials["refresh_token"] = tokens.RefreshToken
+		}
+		credentials["access_token_expires_at"] = time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+		if err := sdk.PersistCredentials(ctx, g.ctx, id, req.Account.Credentials, credentials); err != nil {
+			return nil, err
 		}
 	}
 	if credentials["access_token"] == "" {
@@ -136,12 +138,13 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 				defer func() { _ = response.Body.Close() }()
 			}
 			if response.StatusCode >= 400 {
-				failure := nativeHTTPFailure(response, req.Protocol, false)
+				failure := execution.ReadHTTPFailure(response)
+				failure.Evidence = execution.NotSent // no response.create frame sent
+				failure = classifyNativeHTTPFailure(response, req.Protocol, false, failure)
 				if response.StatusCode == http.StatusPaymentRequired && failure.Failure.Class == execution.InvalidRequest {
 					failure.Failure.Class, failure.Failure.Scope = execution.AccountDisabled, execution.ScopeAccount
 				}
-				failure.Evidence = execution.NotSent // no response.create frame sent
-				return failure, nil
+				return oauthBearerFailure(req, credentials, failure), nil
 			}
 		}
 		return executionFailure(execution.NotSent, execution.Transient, "OAuth handshake failed"), nil
@@ -223,28 +226,24 @@ func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Si
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
+		if event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
+			if err := meter.updateUsage(&result, event.usageEnvelope, "responses"); err != nil {
+				return result, err
+			}
+		}
 		if event.failed() {
 			cacheNativeSafetyRejection(ctx, data)
-			if !started && nativeContextRejected(data) {
+			if !started && result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
 			var problem oauthParameterError
-			if !started && event.Type == "error" && json.Unmarshal(event.Error, &problem) == nil && problem.unsupportedLimit() {
+			if initialRejection(result, data, started) && json.Unmarshal(event.Error, &problem) == nil && problem.unsupportedLimit() {
 				return unsupportedOAuthLimit().WithUpstreamError(data), nil
 			}
 			return nativeEventFailure(result, data, started)
 		}
 		started = true
 		terminal := event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
-		if terminal || event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
-			usage, err := meter.measure(event.usageEnvelope, "responses")
-			if err != nil {
-				return result, err
-			}
-			if usage != nil {
-				result.Usage = usage
-			}
-		}
 		if stream {
 			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
 				return result, err
@@ -351,7 +350,8 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		StoreCodexUsage(id, snapshot)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nativeHTTPFailure(response, req.Protocol, body["max_output_tokens"] != nil), nil
+		failure := nativeHTTPFailure(response, req.Protocol, body["max_output_tokens"] != nil)
+		return oauthBearerFailure(req, credentials, failure), nil
 	}
 	contentType := response.Header.Get("Content-Type")
 	// Some Codex edges omit Content-Type. Still require valid native events and

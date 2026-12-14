@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 	"github.com/DevilGenius/airgate-sdk/protocol/generation"
@@ -44,6 +45,10 @@ type usageFields struct {
 	Tier  string         `json:"service_tier"`
 }
 
+func (u usageFields) hasUsage() bool {
+	return len(u.Usage) > 0 && string(u.Usage) != "null"
+}
+
 // Decode the outer and nested counters with the event itself. Only retain the
 // small usage object; copying response.output here can duplicate the full reply.
 type usageEnvelope struct {
@@ -53,6 +58,16 @@ type usageEnvelope struct {
 		responseStop
 		Response jsontext.Value `json:"response"`
 	} `json:"response"`
+}
+
+// Merge observations before classifying any terminal event, including failures.
+// Frames without a new snapshot must not erase the previous measurement.
+func (meter *apiMeter) updateUsage(result *execution.Result, envelope usageEnvelope, iface protocol.ID) error {
+	usage, err := meter.measure(envelope, iface)
+	if err == nil && usage != nil {
+		result.Usage = usage
+	}
+	return err
 }
 
 func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*metering.Measurement, error) {
@@ -67,12 +82,12 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 		if nested.Tier != "" {
 			meter.tier = nested.Tier
 		}
-		if len(nested.Usage) > 0 {
+		if nested.hasUsage() {
 			envelope.Usage = nested.Usage
 		}
 	}
 	u := &meter.usage
-	if len(envelope.Usage) == 0 || string(envelope.Usage) == "null" {
+	if !envelope.hasUsage() {
 		if meter.tier == previousTier {
 			return nil, nil
 		}

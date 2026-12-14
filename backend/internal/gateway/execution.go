@@ -282,12 +282,8 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 			if err := json.Unmarshal(payload, &event); err != nil {
 				return result, err
 			}
-			usage, err := meter.measure(event.usageEnvelope, req.Protocol)
-			if err != nil {
+			if err := meter.updateUsage(&result, event.usageEnvelope, req.Protocol); err != nil {
 				return result, err
-			}
-			if usage != nil {
-				result.Usage = usage
 			}
 			if event.failed() {
 				cacheNativeSafetyRejection(ctx, payload)

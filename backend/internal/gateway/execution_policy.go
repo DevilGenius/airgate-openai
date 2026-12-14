@@ -138,14 +138,42 @@ func openAIResetDelay(node gjson.Result) time.Duration {
 	return 0
 }
 
+// A rejected upgrade and a rejected generation both allow Core to request a
+// single new OAuth permit. Never refresh an explicit account disablement or
+// treat a generic permission error as an expired bearer.
+func oauthBearerFailure(req execution.Request, credentials map[string]string, result execution.Result) execution.Result {
+	f := result.Failure
+	if f == nil || f.Class != execution.Authentication || req.RefreshCredentials || result.Usage != nil ||
+		(result.Evidence != execution.NotSent && result.Evidence != execution.Rejected) ||
+		strings.TrimSpace(credentials["refresh_token"]) == "" || credentials["access_token"] != req.Account.Credentials["access_token"] ||
+		isOpenAIAgentIdentityCredentials(credentials) || credentials["api_key"] != "" {
+		return result
+	}
+	node, msg := openAIProblem(result.UpstreamErrorBody())
+	code, kind := node.Get("code").String(), node.Get("type").String()
+	if isDisabledAccountText(code, kind, msg) || isDeactivatedWorkspaceText(code, kind, msg) {
+		f.Class, f.Scope = execution.AccountDisabled, execution.ScopeAccount
+		return result
+	}
+	if f.HTTPStatus == http.StatusUnauthorized || f.HTTPStatus == http.StatusForbidden && (code == "token_expired" || code == "invalid_token" || code == "access_token_expired") {
+		f.Class, f.Scope = execution.RefreshRequired, execution.ScopeAccount
+	}
+	return result
+}
+
 var errNativeGeneration = errors.New("upstream generation failed")
+
+func initialRejection(result execution.Result, data []byte, started bool) bool {
+	return !started && result.Usage == nil && gjson.GetBytes(data, "type").String() == "error" &&
+		!gjson.GetBytes(data, "usage").Exists() && !gjson.GetBytes(data, "response").Exists() &&
+		!gjson.GetBytes(data, "output").Exists() && !gjson.GetBytes(data, "choices").Exists()
+}
 
 // Only a first-frame explicit rejection can prove that no work happened.
 // A late error may affect health, but must retain usage and never allow replay.
 func nativeEventFailure(result execution.Result, data []byte, started bool) (execution.Result, error) {
 	result = applyNativePolicy(result.WithUpstreamError(data))
-	if !started && result.Usage == nil && gjson.GetBytes(data, "type").String() == "error" &&
-		!gjson.GetBytes(data, "usage").Exists() && !gjson.GetBytes(data, "response").Exists() && !gjson.GetBytes(data, "output").Exists() {
+	if initialRejection(result, data, started) {
 		node, _ := openAIProblem(data)
 		kind, code := node.Get("type").String(), node.Get("code").String()
 		if kind == "invalid_request_error" || kind == "usage_limit_reached" || code == "usage_limit_reached" || kind == "rate_limit_exceeded" || code == "rate_limit_exceeded" {

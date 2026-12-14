@@ -79,10 +79,26 @@ func contextRejection(timing execution.Timing) execution.Result {
 // Read the error body once for both API key and OAuth requests. Never retain
 // provider text in the journal or turn an ambiguous 5xx into a retryable rejection.
 func nativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bool) execution.Result {
-	result := execution.ReadHTTPFailure(response)
+	return classifyNativeHTTPFailure(response, iface, oauthLimit, execution.ReadHTTPFailure(response))
+}
+
+func classifyNativeHTTPFailure(response *http.Response, iface protocol.ID, oauthLimit bool, result execution.Result) execution.Result {
 	body := result.UpstreamErrorBody()
 	if response.Request != nil && response.StatusCode >= 400 && response.StatusCode < 500 {
 		cacheNativeSafetyRejection(response.Request.Context(), body)
+	}
+	// A generation HTTP error may contain the same metered failure envelope
+	// as a stream. Even malformed counters contradict a safe rejection.
+	if result.Evidence != execution.NotSent && (iface == "responses" || iface == "chat") {
+		var envelope usageEnvelope
+		if json.Unmarshal(body, &envelope) == nil && (envelope.hasUsage() || envelope.Response != nil && envelope.Response.hasUsage()) {
+			result.Evidence = execution.PossiblyExecuted
+			var meter apiMeter
+			if err := meter.updateUsage(&result, envelope, iface); err != nil {
+				result.Failure.Message = "invalid upstream failure measurement"
+			}
+			return applyNativePolicy(result)
+		}
 	}
 	switch response.StatusCode {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
