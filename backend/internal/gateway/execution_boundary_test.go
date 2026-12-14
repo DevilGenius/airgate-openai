@@ -12,6 +12,8 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
+var consumeNativeOAuth = (nativeOAuthTurn{}).consume
+
 func TestOpenAIHasNoMessagesIngress(t *testing.T) {
 	g := &OpenAIGateway{}
 	for _, path := range []string{"/messages", "/v1/messages", "/messages/count_tokens", "/v1/messages/count_tokens"} {

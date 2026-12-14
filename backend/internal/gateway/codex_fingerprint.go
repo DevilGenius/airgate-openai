@@ -162,7 +162,7 @@ func rewriteCodexTurnMetadata(headers http.Header, fields map[string]any) {
 	for key, value := range fields {
 		metadata[key] = value
 	}
-	if rebuilt, err := json.Marshal(metadata); err == nil {
+	if rebuilt, err := json.Marshal(metadata, json.Deterministic(true)); err == nil {
 		headers.Set("x-codex-turn-metadata", string(rebuilt))
 	}
 }
@@ -179,6 +179,15 @@ func applyCodexFingerprintBody(body []byte, ids *codexFingerprintIDs) []byte {
 	if metadata == nil {
 		metadata = make(map[string]any)
 	}
+	applyCodexFingerprintMetadata(metadata, ids)
+	payload["client_metadata"] = metadata
+	if rebuilt, err := json.Marshal(payload, json.Deterministic(true)); err == nil {
+		return rebuilt
+	}
+	return body
+}
+
+func applyCodexFingerprintMetadata(metadata map[string]any, ids *codexFingerprintIDs) {
 	metadata["x-codex-installation-id"] = ids.installationID
 	if ids.mode != codexFingerprintDevice {
 		metadata["session_id"] = ids.sessionID
@@ -197,16 +206,11 @@ func applyCodexFingerprintBody(body []byte, ids *codexFingerprintIDs) []byte {
 				embedded["window_id"] = ids.windowID
 				embedded["turn_started_at_unix_ms"] = time.Now().UnixMilli()
 			}
-			if rebuilt, err := json.Marshal(embedded); err == nil {
+			if rebuilt, err := json.Marshal(embedded, json.Deterministic(true)); err == nil {
 				metadata["x-codex-turn-metadata"] = string(rebuilt)
 			}
 		}
 	}
-	payload["client_metadata"] = metadata
-	if rebuilt, err := json.Marshal(payload); err == nil {
-		return rebuilt
-	}
-	return body
 }
 
 func applyCodexFingerprintWebSocketMessage(body []byte, ids *codexFingerprintIDs) []byte {

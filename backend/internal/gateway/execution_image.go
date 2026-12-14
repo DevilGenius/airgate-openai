@@ -9,10 +9,12 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
+	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 )
 
 const imageMeterScheme = "openai.images.outputs"
@@ -28,8 +30,9 @@ func imageOutputMeter() metering.Scheme {
 
 // Request-local state. Do not retain the prompt, image data or multipart body.
 type imageMeter struct {
-	model, size, quality string
-	input                imagesInputTokenEstimate
+	model, size, quality, format string
+	edit                         bool
+	input                        imagesInputTokenEstimate
 }
 
 var (
@@ -80,16 +83,27 @@ func (m *imageMeter) encode(ctx context.Context, req execution.Request, fields m
 	if err != nil {
 		return nil, "", errors.New("invalid image input")
 	}
-	m.model, m.size, m.quality = req.Model, parsed.Size, parsed.Quality
+	m.model, m.size, m.quality, m.format, m.edit = req.Model, parsed.Size, parsed.Quality, parsed.OutputFormat, edit
 	m.input.TextTokens = estimatePromptTokens(parsed.Prompt)
-	if !edit {
-		return data, contentType, nil
-	}
 	// Never introduce a secondary network request through an edit reference.
 	for _, ref := range append(parsed.Images, parsed.Mask) {
 		if ref != "" && !strings.HasPrefix(ref, "data:image/") {
 			return nil, "", errors.New("inline image data required")
 		}
+	}
+	if req.Account.Type == "oauth" {
+		if err := validateImageSize(parsed.Size, req.Model); err != nil {
+			return nil, "", err
+		}
+		msg, _, estimate, err := buildImagesToolCreateMsg(data, contentType, edit, openAISessionResolution{}, ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		m.input = estimate
+		return msg, contentType, nil
+	}
+	if !edit {
+		return data, contentType, nil
 	}
 	data, mime, err := buildAPIKeyImagesEditMultipartBody(data, contentType, ctx)
 	if err != nil {
@@ -97,6 +111,61 @@ func (m *imageMeter) encode(ctx context.Context, req execution.Request, fields m
 	}
 	m.input.ImageTokens = estimateGPTImageInputTokensForImages(parsed.Images, parsed.Size)
 	return data, mime, nil
+}
+
+// Only Images ingress converts the private Responses document. A native
+// Responses client must see the original tool items, including search calls.
+func (m imageMeter) fromResponses(data []byte) ([]byte, error) {
+	var result WSResult
+	root := gjson.Parse(readOnlyBytesString(data))
+	root.Get("output").ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").String() != "image_generation_call" {
+			return true
+		}
+		if status := item.Get("status").String(); status != "" && status != "completed" {
+			return true
+		}
+		if call, ok := item.Value().(map[string]any); ok {
+			collectImageGenCall(&result, call)
+		}
+		return true
+	})
+	if result.Err != nil {
+		return nil, result.Err
+	}
+	if len(result.ImageGenCalls) == 0 {
+		return nil, errors.New("OAuth image generation returned no completed image")
+	}
+	body := buildImagesRESTResponse(result, 0, 0, m.model, imagesResponseOptions{
+		BillingSize: result.ImageGenCalls[0].Size, RequestSize: m.size, RequestQuality: m.quality, RequestOutputFormat: m.format,
+	})
+	// The outer usage belongs to the driver, not to the image generator.
+	if usage := root.Get("tool_usage.image_gen"); usage.IsObject() {
+		return sjson.SetRawBytes(body, "usage", []byte(usage.Raw))
+	}
+	return body, nil
+}
+
+func (m imageMeter) deliver(ctx context.Context, sink execution.Sink, result execution.Result, data []byte, stream bool) (execution.Result, error) {
+	body, usage, err := m.finish(data)
+	if err != nil {
+		return result, err
+	}
+	result.Usage = usage
+	if len(body) > generation.MaxMediaBody {
+		return result, errResponseTooLarge
+	}
+	if !stream {
+		return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: body}})
+	}
+	for _, event := range imagesRESTStreamCompletedEvents(body, m.edit) {
+		frame := append([]byte("data: "), event...)
+		frame = append(frame, '\n', '\n')
+		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
+			return result, err
+		}
+	}
+	return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: []byte("data: [DONE]\n\n")}})
 }
 
 func (m imageMeter) finish(data []byte) ([]byte, *metering.Measurement, error) {

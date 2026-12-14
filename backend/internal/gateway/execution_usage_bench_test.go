@@ -17,7 +17,7 @@ func BenchmarkNativeTextValidation(b *testing.B) {
 	fields := map[string]jsontext.Value{"input": jsontext.Value(input)}
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := validateNativeTokenRequest(fields); err != nil {
+		if err := prepareNativeResponses(fields, nil, openAISessionResolution{}, false); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -41,8 +41,11 @@ func TestNativeMediaDetection(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"input":`+tc.input+`}`), &fields); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateNativeTokenRequest(fields); (err != nil) != tc.media {
-			t.Fatalf("wrong classification for %s: %v", tc.input, err)
+		if nativeMediaInput(fields) != tc.media {
+			t.Fatalf("wrong classification for %s", tc.input)
+		}
+		if err := validateNativeTokenRequest(fields); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

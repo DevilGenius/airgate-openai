@@ -89,10 +89,15 @@ func classifyNativeHTTPFailure(response *http.Response, iface protocol.ID, oauth
 	}
 	// A generation HTTP error may contain the same metered failure envelope
 	// as a stream. Even malformed counters contradict a safe rejection.
-	if result.Evidence != execution.NotSent && (iface == "responses" || iface == "chat") {
+	if result.Evidence != execution.NotSent && (iface == "responses" || iface == "chat" || iface == "images") {
 		var envelope usageEnvelope
 		if json.Unmarshal(body, &envelope) == nil && (envelope.hasUsage() || envelope.Response != nil && envelope.Response.hasUsage()) {
 			result.Evidence = execution.PossiblyExecuted
+			// An Images permit cannot report the driver's token scheme. Usage
+			// still contradicts a safe rejection even without a delivered image.
+			if iface == "images" {
+				return applyNativePolicy(result)
+			}
 			var meter apiMeter
 			if err := meter.updateUsage(&result, envelope, iface); err != nil {
 				result.Failure.Message = "invalid upstream failure measurement"

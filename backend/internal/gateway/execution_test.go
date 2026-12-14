@@ -248,8 +248,11 @@ func TestNativeTokenSchemeDoesNotGuessMissingFacts(t *testing.T) {
 	if err == nil {
 		t.Fatal("fractional tokens accepted")
 	}
-	_, err = nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":1}}}`), "chat")
-	if err == nil {
-		t.Fatal("media silently priced as text")
+	usage, err = nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":1}}}`), "chat")
+	if err != nil || usage == nil || usage.Items[0].Attributes[metering.InputAudioTokens] != "1" || usage.Items[0].Dimensions["input"] != "10" {
+		t.Fatal("media subset lost or counted twice", usage, err)
+	}
+	if _, err := nativeAPIUsage([]byte(`{"usage":{"input_tokens":1,"input_tokens_details":{"image_tokens":2}}}`), "responses"); err == nil {
+		t.Fatal("media exceeds input")
 	}
 }

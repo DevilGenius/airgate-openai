@@ -3,7 +3,9 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/protocol"
@@ -83,55 +86,117 @@ func (g *OpenAIGateway) nativeOAuthCredentials(ctx context.Context, req executio
 	return credentials, nil
 }
 
-// The execution interface is HTTP Responses wire input/output. The provider's
-// WebSocket is private transport; events stay native and never pass through IR.
-func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Request, sink execution.Sink) (execution.Result, error) {
-	if req.Account.Platform != "openai" || req.Protocol != "responses" || req.Operation != "generate" || req.Transport != "http" || req.Input.Native == nil || req.Input.Semantic != nil || req.Continuation != nil || sink == nil || req.Model == "" || req.Deadline.IsZero() {
-		return executionFailure(execution.NotSent, execution.Unsupported, "OAuth requires native Responses HTTP input"), nil
-	}
-	ctx, cancel := context.WithDeadline(ctx, req.Deadline)
-	defer cancel()
-	if req.Account.ProxyURL != "" {
-		u, err := url.Parse(req.Account.ProxyURL)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
-			return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid account proxy"), nil
-		}
-	}
-	var body map[string]jsontext.Value
-	if len(req.Input.Native.Body) > 16<<20 || json.Unmarshal(req.Input.Native.Body, &body) != nil || body == nil {
-		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid native request"), nil
-	}
-	if err := validateNativeTokenRequest(body); err != nil {
-		return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
-	}
+// Images and Responses share a single upstream Responses send. Only the
+// request/terminal projection differs; neither path can replay a generation.
+type nativeOAuthTurn struct {
+	headers http.Header
+	session openAISessionResolution
+	image   *imageMeter
+}
+
+func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Request, sink execution.Sink, body map[string]jsontext.Value, stream bool, id int64) (execution.Result, error) {
+	image := req.Protocol == "images"
 	upstream, err := nativeOAuthEndpoint(req.Account.Credentials["base_url"])
 	if err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
 	}
-	if err := normalizeNativeOAuthBody(body, upstream.String()); err != nil {
-		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+	base := upstream.String()
+	clientHeaders := nativeProtocolHeaders(req.Input.Native.Headers)
+	turn := nativeOAuthTurn{headers: make(http.Header)}
+	if image {
+		turn.image = new(imageMeter)
+		msg, _, err := turn.image.encode(ctx, req, body)
+		if err != nil {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+		}
+		body = nil // never merge Images parameters into the Responses envelope
+		if err := json.Unmarshal(msg, &body); err != nil {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid image tool request"), nil
+		}
+	} else {
+		if err := normalizeNativeOAuthBody(body, base); err != nil {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+		}
+		// Only Core can supply the authenticated scope. Do not share stored
+		// response IDs across principals, credentials or custom endpoints.
+		if scope := req.Input.Native.Headers["x-airgate-session-scope"]; scope != "" {
+			turn.session = resolveOpenAISessionWithScope(clientHeaders, req.Input.Native.Body, id, scope+"\x00"+req.Account.ID+"\x00"+base)
+			if turn.session.StateError != nil {
+				return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable"), nil
+			}
+		}
+		// Core only knows a digest of the last delivered anchor. Never silently
+		// drop orphan outputs or attach them to a stale branch on another node.
+		if expected := req.Input.Native.Headers["x-airgate-expected-anchor"]; expected == "none" {
+			if strings.TrimSpace(gjson.ParseBytes(body["previous_response_id"]).String()) == "" {
+				turn.session.PreviousRespID = ""
+			}
+		} else if expected != "" {
+			prior := turn.session.PreviousRespID
+			sum := sha256.Sum256([]byte(prior))
+			if prior == "" || hex.EncodeToString(sum[:]) != expected || strings.TrimSpace(gjson.ParseBytes(body["previous_response_id"]).String()) != "" {
+				return executionFailure(execution.NotSent, execution.InvalidRequest, "continuation state unavailable; provide previous_response_id or complete history"), nil
+			}
+			body["previous_response_id"], _ = json.Marshal(prior)
+		}
+		if err := prepareNativeResponses(body, clientHeaders, turn.session, base == ChatGPTWSURL || base == ChatGPTSSEURL); err != nil {
+			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+		}
+		body["model"], _ = json.Marshal(req.Model)
+		if _, ok := body["instructions"]; !ok {
+			body["instructions"] = jsontext.Value(`""`)
+		}
+		passResponsesProtocolHeaders(clientHeaders, turn.headers)
+		if beta := clientHeaders.Get(codexBetaFeaturesHeader); beta != "" {
+			turn.headers.Set(codexBetaFeaturesHeader, beta)
+		}
 	}
-	stream := false
-	if raw, ok := body["stream"]; ok && json.Unmarshal(raw, &stream) != nil {
-		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid stream flag"), nil
+	// An explicit anchor rejection invalidates only the entry used for this
+	// turn. It neither permits a second send nor clears a concurrent success.
+	if turn.session.PreviousRespID != "" && gjson.ParseBytes(body["previous_response_id"]).String() != turn.session.PreviousRespID {
+		turn.session.PreviousRespID = ""
 	}
 	credentials, err := g.nativeOAuthCredentials(ctx, req)
 	if err != nil {
 		return execution.OAuthFailure("OAuth credentials unavailable", err), nil
 	}
-	body["model"], _ = json.Marshal(req.Model)
-	body["store"] = jsontext.Value(`false`)
-	if _, ok := body["instructions"]; !ok {
-		body["instructions"] = jsontext.Value(`""`)
+	ensureRemoteCompactionV2Header(turn.headers)
+	turn.headers.Set("originator", resolveCodexOriginator(clientHeaders.Get("originator")))
+	if session := turn.session; session.SessionKey != "" {
+		updateSessionStateFromRequest(session, id)
+		turn.headers.Set("session_id", session.wireValue("session_id", session.SessionID))
+		if session.ConversationID != "" {
+			turn.headers.Set("conversation_id", session.wireValue("conversation_id", session.ConversationID))
+		}
+		if session.LastTurnState != "" {
+			turn.headers.Set("x-codex-turn-state", session.LastTurnState)
+		}
 	}
-	base := upstream.String()
+	if ids := g.resolveCodexFingerprintIDs(&sdk.Account{ID: id, Credentials: credentials}, clientHeaders); ids != nil {
+		metadata := make(map[string]any)
+		if raw := body["client_metadata"]; raw != nil {
+			if json.Unmarshal(raw, &metadata, protocol.PreserveNumbers()) != nil || metadata == nil {
+				return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid client_metadata"), nil
+			}
+		}
+		applyCodexFingerprintMetadata(metadata, ids)
+		body["client_metadata"], _ = json.Marshal(metadata, json.Deterministic(true))
+		if value := clientHeaders.Get("x-codex-turn-metadata"); value != "" {
+			turn.headers.Set("x-codex-turn-metadata", value)
+		}
+		applyCodexFingerprintHeaders(turn.headers, ids)
+	}
 	if upstream.Scheme == "https" || upstream.Scheme == "http" {
-		return g.executeOAuthSSE(ctx, req, sink, stream, credentials, base, body)
+		return g.executeOAuthSSE(ctx, req, sink, stream, credentials, base, body, turn)
+	}
+	body["type"] = jsontext.Value(`"response.create"`)
+	delete(body, "stream")
+	message, err := json.Marshal(body, json.Deterministic(true))
+	if err != nil || len(message) > generation.MaxMediaBody {
+		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid or oversized OAuth request"), nil
 	}
 	start := time.Now()
-	headers := make(http.Header)
-	ensureRemoteCompactionV2Header(headers)
-	conn, response, err := openWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Originator: "codex_cli_rs", Headers: headers})
+	conn, response, err := openWebSocket(ctx, WSConfig{URL: base, Token: credentials["access_token"], AccountID: credentials["chatgpt_account_id"], ProxyURL: req.Account.ProxyURL, Headers: turn.headers})
 	if err != nil {
 		if response != nil {
 			if response.Body != nil {
@@ -152,15 +217,18 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	var timing execution.Timing
 	timing.Dialed(start)
 	defer func() { _ = conn.Close() }()
-	body["type"] = jsontext.Value(`"response.create"`)
-	delete(body, "stream")
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if response != nil {
+		updateSessionStateTurnState(turn.session.SessionKey, decodeTurnStateHeader(response.Header))
+	}
 	if err := conn.SetWriteDeadline(minNativeDeadline(req.Deadline, 30*time.Second)); err != nil {
 		return executionFailure(execution.NotSent, execution.Transient, "WebSocket deadline failed"), err
 	}
-	if err := conn.WriteJSON(body); err != nil {
+	if err := conn.WriteMessage(websocket.TextMessage, message); err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "WebSocket send failed"), err
 	}
-	return consumeNativeOAuth(ctx, req.Account.ID, sink, stream, start, timing, func() ([]byte, []byte, error) {
+	return turn.consume(ctx, req.Account.ID, sink, stream, start, timing, func() ([]byte, []byte, error) {
 		if err := conn.SetReadDeadline(req.Deadline); err != nil {
 			return nil, nil, err
 		}
@@ -171,8 +239,28 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		if kind != websocket.TextMessage {
 			return nil, nil, errors.New("unexpected WebSocket message type")
 		}
+		if !stream || image {
+			return data, data, nil // only the wire byte count is needed
+		}
 		frame := append([]byte("data: "), data...)
 		return data, append(frame, '\n', '\n'), nil
+	})
+}
+
+func (turn nativeOAuthTurn) invalidateRejectedAnchor(data []byte) {
+	session := turn.session
+	if session.SessionKey == "" || session.PreviousRespID == "" {
+		return
+	}
+	problem, _ := openAIProblem(data)
+	if problem.Get("code").String() != "previous_response_not_found" {
+		return
+	}
+	touchSessionState(session.SessionKey, func(state *openAISessionState) {
+		if state.AccountID == session.AccountID && state.LastResponseID == session.PreviousRespID {
+			state.LastResponseID, state.LastResponseAt = "", time.Time{}
+			state.LastTurnState, state.LastTurnStateAt = "", time.Time{}
+		}
 	})
 }
 
@@ -201,14 +289,19 @@ func unsupportedOAuthLimit() execution.Result {
 	return result
 }
 
-func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
+func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed, Timing: timing}
 	started := false
 	var meter apiMeter
 	var document oauthDocument
+	var responseID string
+	budget := streamResponseBudget{limit: responseLimitFor(ctx)}
 	for {
 		data, frame, err := read()
 		if err != nil {
+			return result, err
+		}
+		if err := budget.take(len(data), len(frame)); err != nil {
 			return result, err
 		}
 		var event responseEvent
@@ -226,12 +319,16 @@ func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Si
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
-		if event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
-			if err := meter.updateUsage(&result, event.usageEnvelope, "responses"); err != nil {
-				return result, err
+		if turn.image == nil {
+			if event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
+				if err := meter.updateUsage(&result, event.usageEnvelope, "responses"); err != nil {
+					return result, err
+				}
 			}
+			meter.observeImages(event.Type, data, &result)
 		}
 		if event.failed() {
+			turn.invalidateRejectedAnchor(data)
 			cacheNativeSafetyRejection(ctx, data)
 			if !started && result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing).WithUpstreamError(data), nil
@@ -244,7 +341,16 @@ func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Si
 		}
 		started = true
 		terminal := event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
-		if stream {
+		if turn.session.SessionKey != "" && (event.Type == "response.created" || terminal) {
+			if id := gjson.GetBytes(data, "response.id").String(); id != "" {
+				responseID = id
+			}
+		}
+		if stream && turn.image == nil {
+			frame, err = document.completed.streamFrame(event.Type, data, frame)
+			if err != nil {
+				return result, err
+			}
 			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
 				return result, err
 			}
@@ -253,6 +359,13 @@ func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Si
 			if err != nil {
 				return result, err
 			}
+			if turn.image != nil {
+				body, err = turn.image.fromResponses(body)
+				if err != nil {
+					return result, err
+				}
+				return turn.image.deliver(ctx, sink, result, body, stream)
+			}
 			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: body}}); err != nil {
 				return result, err
 			}
@@ -260,6 +373,9 @@ func consumeNativeOAuth(ctx context.Context, accountID string, sink execution.Si
 			return result, err
 		}
 		if terminal {
+			if event.Type != "response.incomplete" {
+				updateSessionStateResponseID(turn.session.SessionKey, responseID, turn.session.AccountID)
+			}
 			return result, nil
 		}
 	}
@@ -310,47 +426,49 @@ func normalizeNativeOAuthBody(body map[string]jsontext.Value, endpoint string) e
 		if err := json.Unmarshal(raw, &text); err != nil {
 			return err
 		}
-		body["input"], _ = json.Marshal([]any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": text}}}})
+		body["input"], _ = json.Marshal([]any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": text}}}}, json.Deterministic(true))
 	}
 	return nil
 }
 
-func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Request, sink execution.Sink, stream bool, credentials map[string]string, endpoint string, body map[string]jsontext.Value) (execution.Result, error) {
+func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Request, sink execution.Sink, stream bool, credentials map[string]string, endpoint string, body map[string]jsontext.Value, turn nativeOAuthTurn) (execution.Result, error) {
 	if req.Account.ProxyURL != "" && g.transportPool == nil {
 		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable"), nil
 	}
 	body["stream"] = jsontext.Value(`true`)
 	delete(body, "type")
-	data, err := json.Marshal(body)
-	if err != nil {
-		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid OAuth request"), nil
+	data, err := json.Marshal(body, json.Deterministic(true))
+	if err != nil || len(data) > generation.MaxMediaBody {
+		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid or oversized OAuth request"), nil
 	}
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid OAuth endpoint"), nil
 	}
+	upstream.Header = turn.headers.Clone()
 	upstream.Header.Set("Authorization", "Bearer "+credentials["access_token"])
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Accept", "text/event-stream")
-	upstream.Header.Set("originator", "codex_cli_rs")
-	ensureRemoteCompactionV2Header(upstream.Header)
 	if account := credentials["chatgpt_account_id"]; account != "" {
 		upstream.Header.Set("ChatGPT-Account-ID", account)
 	}
 	id, _ := strconv.ParseInt(req.Account.ID, 10, 64)
-	client := *g.buildHTTPClient(&sdk.Account{ID: id, Credentials: credentials, ProxyURL: req.Account.ProxyURL})
+	client := g.buildHTTPClient(&sdk.Account{ID: id, Credentials: credentials, ProxyURL: req.Account.ProxyURL})
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	start := time.Now()
-	response, err := client.Do(upstream)
+	// OAuth HTTP always consumes SSE, including buffered client responses.
+	response, cancel, err := g.doStreamableUpstream(ctx, client, upstream, true)
 	if err != nil {
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth HTTP send failed"), err
 	}
+	defer cancel()
 	defer func() { _ = response.Body.Close() }()
 	if snapshot := parseCodexUsageFromHeaders(response.Header); snapshot != nil {
 		StoreCodexUsage(id, snapshot)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		failure := nativeHTTPFailure(response, req.Protocol, body["max_output_tokens"] != nil)
+		turn.invalidateRejectedAnchor(failure.UpstreamErrorBody())
 		return oauthBearerFailure(req, credentials, failure), nil
 	}
 	contentType := response.Header.Get("Content-Type")
@@ -360,8 +478,9 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 		mediaType, _, _ := mime.ParseMediaType(contentType)
 		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType), nil
 	}
-	reader := generation.NewSSEReader(response.Body)
-	return consumeNativeOAuth(ctx, req.Account.ID, sink, stream, start, execution.Timing{}, func() ([]byte, []byte, error) {
+	updateSessionStateTurnState(turn.session.SessionKey, decodeTurnStateHeader(response.Header))
+	reader := generation.NewMediaSSEReader(response.Body)
+	return turn.consume(ctx, req.Account.ID, sink, stream, start, execution.Timing{}, func() ([]byte, []byte, error) {
 		for {
 			frame, payload, err := reader.Read()
 			if err == io.EOF {

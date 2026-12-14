@@ -9,19 +9,12 @@ type responsesToolCallKey struct {
 	callID   string
 }
 
-// normalizeResponsesToolCompatibilityFromMap is the tool-specific phase of the
-// shared Responses request policy. Callers must enter through
-// normalizeResponsesRequestMap instead of invoking this phase independently.
-func normalizeResponsesToolCompatibilityFromMap(reqData map[string]any) bool {
-	if reqData == nil {
-		return false
+// Top-level schemas and tool items embedded in history are separate wire fields.
+func normalizeResponsesToolCompatibilityFromMap(reqData map[string]any) responsesChanges {
+	return responsesChanges{
+		tools: normalizeTopLevelResponsesTools(reqData),
+		input: normalizeResponsesInputToolItems(reqData),
 	}
-
-	changed := normalizeTopLevelResponsesTools(reqData)
-	if normalizeResponsesInputToolItems(reqData) {
-		changed = true
-	}
-	return changed
 }
 
 func normalizeTopLevelResponsesTools(reqData map[string]any) bool {

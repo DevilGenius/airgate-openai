@@ -5,6 +5,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"strconv"
+	"strings"
+
+	"github.com/tidwall/gjson"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
@@ -36,8 +39,10 @@ type apiTokenUsage struct {
 // One meter per response. Streaming counters are cumulative snapshots: merge
 // present fields, never sum chunks or forget a tier reported on an earlier one.
 type apiMeter struct {
-	tier  string
-	usage apiTokenUsage
+	tier      string
+	usage     apiTokenUsage
+	images    map[string]bool
+	imageSize string
 }
 
 type usageFields struct {
@@ -58,6 +63,60 @@ type usageEnvelope struct {
 		responseStop
 		Response jsontext.Value `json:"response"`
 	} `json:"response"`
+}
+
+// Empty kind denotes a buffered Responses document. Retain only identities,
+// never image payloads; the terminal snapshot may repeat or omit done items.
+func (meter *apiMeter) observeImages(kind string, data []byte, result *execution.Result) {
+	var output gjson.Result
+	root := gjson.Parse(readOnlyBytesString(data))
+	switch kind {
+	case "response.output_item.done":
+		meter.observeImage(root.Get("item"), root.Get("output_index").Int())
+	case "":
+		output = root.Get("output")
+	case "response.completed", "response.done", "response.incomplete":
+		output = root.Get("response.output")
+	default:
+		return
+	}
+	if output.IsArray() {
+		var index int64
+		output.ForEach(func(_, item gjson.Result) bool {
+			meter.observeImage(item, index)
+			index++
+			return true
+		})
+	}
+	if len(meter.images) == 0 || result.Usage == nil {
+		return
+	}
+	attrs := result.Usage.Items[0].Attributes
+	attrs[metering.OutputImages] = strconv.Itoa(len(meter.images))
+	if meter.imageSize != "" {
+		attrs["image_size"] = meter.imageSize
+	}
+}
+
+func (meter *apiMeter) observeImage(item gjson.Result, index int64) {
+	if status := item.Get("status").String(); status != "" && status != "completed" {
+		return
+	}
+	ok, size := collectImageGenCallSummaryFromItem(item)
+	if !ok {
+		return
+	}
+	if meter.images == nil {
+		meter.images = make(map[string]bool)
+	}
+	id := firstNonEmptyString(item.Get("id").String(), item.Get("call_id").String())
+	if id == "" {
+		id = "#" + strconv.FormatInt(index, 10)
+	}
+	meter.images[strings.Clone(id)] = true
+	if meter.imageSize == "" {
+		meter.imageSize = strings.Clone(normalizeImagesResponseSize(size))
+	}
 }
 
 // Merge observations before classifying any terminal event, including failures.
@@ -102,11 +161,6 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 	if iface == "chat" {
 		input, output, inDetails, outDetails = u.Prompt, u.Completion, u.PromptDetails, u.CompletionDetails
 	}
-	for _, value := range []*int64{inDetails.Audio, inDetails.Image, outDetails.Audio, outDetails.Image} {
-		if value != nil && *value != 0 {
-			return nil, errors.New("media usage cannot be priced with the token-only scheme")
-		}
-	}
 	// A total plus exactly one side determines the other. Never split a
 	// total alone between different input and output rates.
 	if u.Total != nil && *u.Total < 0 {
@@ -129,9 +183,22 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 		}
 		derived = true
 	}
+	// Media details are subsets of the provider's totals, not additional
+	// input/output buckets. Cached tokens may overlap either subset.
+	for _, side := range []struct{ total, audio, image *int64 }{{input, inDetails.Audio, inDetails.Image}, {output, outDetails.Audio, outDetails.Image}} {
+		var observed int64
+		for _, count := range []*int64{side.audio, side.image} {
+			if count != nil {
+				if *count < 0 || side.total != nil && *count > *side.total-observed {
+					return nil, errors.New("invalid media token subset")
+				}
+				observed += *count
+			}
+		}
+	}
 	// The API does not separately bill cache writes. Do not create a synthetic
 	// zero-only measurement when the provider reported no usable counters.
-	if input == nil && output == nil && inDetails.Cached == nil && outDetails.Reasoning == nil && u.Total == nil {
+	if input == nil && output == nil && inDetails.Cached == nil && outDetails.Reasoning == nil && u.Total == nil && inDetails.Audio == nil && inDetails.Image == nil && outDetails.Audio == nil && outDetails.Image == nil {
 		return nil, nil
 	}
 	tier := meter.tier
@@ -148,6 +215,11 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 	}
 	if u.Total != nil && (derived || (input == nil && output == nil)) {
 		m.Items[0].Attributes["total_tokens"] = strconv.FormatInt(*u.Total, 10)
+	}
+	for name, count := range map[string]*int64{metering.InputAudioTokens: inDetails.Audio, metering.OutputAudioTokens: outDetails.Audio, metering.InputImageTokens: inDetails.Image, metering.OutputImageTokens: outDetails.Image} {
+		if count != nil {
+			m.Items[0].Attributes[name] = strconv.FormatInt(*count, 10)
+		}
 	}
 	m.Scheme = nativeTokenScheme
 	m.Complete = m.Complete && !derived

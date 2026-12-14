@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"sort"
@@ -42,6 +43,47 @@ func (a *responsesOutputAccumulator) apply(eventType string, data []byte) []byte
 		a.err = checkResponseEvent(data)
 	}
 	return data
+}
+
+// Preserve upstream SSE metadata verbatim unless a sparse terminal document
+// needs completed items restored. WS messages also arrive framed as SSE here.
+func (a *responsesOutputAccumulator) streamFrame(kind string, data, frame []byte) ([]byte, error) {
+	switch kind {
+	case "response.output_item.done":
+		a.collect(data)
+		return frame, a.err
+	case "response.completed", "response.done", "response.incomplete":
+	default:
+		return frame, nil
+	}
+	patched := a.complete(data)
+	if a.err != nil || bytes.Equal(data, patched) {
+		return frame, a.err
+	}
+	if bytes.Contains(frame, data) {
+		return bytes.Replace(frame, data, patched, 1), nil
+	}
+	return replaceSSEPayload(frame, patched)
+}
+
+// Replace only data fields; keep event IDs, comments and other SSE metadata.
+func replaceSSEPayload(frame, patched []byte) ([]byte, error) {
+	// A multi-line SSE event can span more than one data: field.
+	if err := (*jsontext.Value)(&patched).Compact(); err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	for line := range bytes.SplitAfterSeq(frame, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			out.Write(line)
+		} else if patched != nil {
+			out.WriteString("data: ")
+			out.Write(patched)
+			out.WriteByte('\n')
+			patched = nil
+		}
+	}
+	return out.Bytes(), nil
 }
 
 func (a *responsesOutputAccumulator) collect(data []byte) {
@@ -171,8 +213,11 @@ func mergeCompletedResponseItem(snapshot, completed jsontext.Value) jsontext.Val
 	changed := false
 	for key, value := range source {
 		current, exists := fields[key]
-		if exists && (key != "encrypted_content" || gjson.ParseBytes(current).String() != "" || gjson.ParseBytes(value).String() == "") {
-			continue
+		if exists {
+			recoverEmpty := key == "encrypted_content" || key == "result" && gjson.GetBytes(completed, "type").String() == "image_generation_call"
+			if !recoverEmpty || gjson.ParseBytes(current).String() != "" || gjson.ParseBytes(value).String() == "" {
+				continue
+			}
 		}
 		fields[key] = value
 		changed = true

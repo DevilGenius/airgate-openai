@@ -36,19 +36,35 @@ func passResponsesProtocolHeaders(src, dst http.Header) {
 	}
 }
 
-// normalizeResponsesRequestMap is the single map-level policy pipeline for
-// Responses input and replay data. It intentionally does not touch status:
-// status semantics are upstream/item-specific and are outside this policy.
-func normalizeResponsesRequestMap(reqData map[string]any, opts responsesNormalizeOptions) bool {
-	if reqData == nil {
-		return false
-	}
+type responsesChanges struct {
+	input, tools, lite bool
+}
 
-	changed := false
-	lite := responsesLiteEnabled(reqData, opts)
-	if normalizeResponsesLiteRequest(reqData, opts, lite) {
-		changed = true
+func (c responsesChanges) any() bool { return c.input || c.tools || c.lite }
+
+func normalizeResponsesRequestMap(reqData map[string]any, opts responsesNormalizeOptions) bool {
+	return normalizeResponsesFields(reqData, opts).any()
+}
+
+// Track prompt fields independently: repairing history must not re-encode an
+// unchanged tool schema (or vice versa) and change the next turn's prefix.
+func normalizeResponsesFields(reqData map[string]any, opts responsesNormalizeOptions) responsesChanges {
+	if reqData == nil {
+		return responsesChanges{}
 	}
+	liteChanged := normalizeResponsesLiteRequest(reqData, opts, responsesLiteEnabled(reqData, opts))
+	inputChanged := normalizeResponsesHistory(reqData, opts)
+	var changes responsesChanges
+	if opts.finalize {
+		changes = normalizeResponsesToolCompatibilityFromMap(reqData)
+	}
+	changes.input = changes.input || inputChanged
+	changes.lite = liteChanged
+	return changes
+}
+
+func normalizeResponsesHistory(reqData map[string]any, opts responsesNormalizeOptions) bool {
+	changed := false
 
 	if input, ok := reqData["input"].([]any); ok {
 		kept := make([]any, 0, len(input))
@@ -98,10 +114,6 @@ func normalizeResponsesRequestMap(reqData map[string]any, opts responsesNormaliz
 		if normalizeResponsesInputItemForPolicy(item, opts) {
 			changed = true
 		}
-	}
-
-	if opts.finalize && normalizeResponsesToolCompatibilityFromMap(reqData) {
-		changed = true
 	}
 	return changed
 }

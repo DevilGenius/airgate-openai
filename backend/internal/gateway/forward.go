@@ -1386,24 +1386,24 @@ const (
 	defaultStreamIdleTimeout = 60 * time.Second
 )
 
+func (g *OpenAIGateway) streamTimeoutSetting(key string, fallback time.Duration) time.Duration {
+	if g == nil {
+		return fallback
+	}
+	if cfg := g.pluginConfig(); cfg != nil {
+		if d := cfg.GetDuration(key); d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
+
 func (g *OpenAIGateway) firstByteTimeout() time.Duration {
-	if g == nil || g.ctx == nil || g.ctx.Config() == nil {
-		return defaultFirstByteTimeout
-	}
-	if d := g.ctx.Config().GetDuration("first_byte_timeout"); d > 0 {
-		return d
-	}
-	return defaultFirstByteTimeout
+	return g.streamTimeoutSetting("first_byte_timeout", defaultFirstByteTimeout)
 }
 
 func (g *OpenAIGateway) streamIdleTimeout() time.Duration {
-	if g == nil || g.ctx == nil || g.ctx.Config() == nil {
-		return defaultStreamIdleTimeout
-	}
-	if d := g.ctx.Config().GetDuration("stream_idle_timeout"); d > 0 {
-		return d
-	}
-	return defaultStreamIdleTimeout
+	return g.streamTimeoutSetting("stream_idle_timeout", defaultStreamIdleTimeout)
 }
 
 func (g *OpenAIGateway) doStreamableUpstream(ctx context.Context, client *http.Client, upstreamReq *http.Request, stream bool) (*http.Response, context.CancelFunc, error) {
