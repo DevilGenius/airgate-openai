@@ -33,9 +33,35 @@ type accountUsageCredits struct {
 }
 
 type accountUsageInfo struct {
-	UpdatedAt string               `json:"updated_at"`
-	Windows   []accountUsageWindow `json:"windows,omitempty"`
-	Credits   *accountUsageCredits `json:"credits,omitzero"`
+	RateLimited       bool                 `json:"rate_limited,omitzero"`
+	RetryAfterSeconds int64                `json:"retry_after_seconds,omitzero"`
+	UpdatedAt         string               `json:"updated_at,omitempty"`
+	Windows           []accountUsageWindow `json:"windows,omitempty"`
+	Credits           *accountUsageCredits `json:"credits,omitzero"`
+}
+
+// A rate limit is a successful observation, even without a usage snapshot.
+// Keep it out of the snapshot cache: a cached read must not restart cooldown.
+type usageProbeResult struct {
+	snapshot    *CodexUsageSnapshot
+	problem     string
+	rateLimited bool
+	retryAfter  time.Duration
+}
+
+func (r usageProbeResult) info(now time.Time) accountUsageInfo {
+	info := accountUsageInfo{RateLimited: r.rateLimited}
+	if r.retryAfter > 0 {
+		info.RetryAfterSeconds = int64((min(r.retryAfter, 7*24*time.Hour) + time.Second - 1) / time.Second)
+	}
+	if s := r.snapshot; s != nil {
+		info.UpdatedAt = s.CapturedAt.UTC().Format(time.RFC3339)
+		info.Windows = buildCodexUsageWindows(s, s.LimitName, now)
+		if s.CreditsHasCredits {
+			info.Credits = &accountUsageCredits{Balance: s.CreditsBalance, Unlimited: s.CreditsUnlimited}
+		}
+	}
+	return info
 }
 
 type accountUsageError struct {

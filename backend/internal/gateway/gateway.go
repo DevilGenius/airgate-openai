@@ -1,12 +1,12 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,7 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/DevilGenius/airgate-sdk/devkit/modelprobe"
+	"github.com/DevilGenius/airgate-sdk/execution"
+	"github.com/DevilGenius/airgate-sdk/protocol/generation"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/model"
@@ -523,55 +527,87 @@ func (g *OpenAIGateway) tokenRefreshFromAccessToken(ctx context.Context, access 
 	}, nil
 }
 
-// ProbeUsage 主动探测账号的 Codex 用量
-// OAuth 账号：建立 WebSocket 连接发送最小请求，等待 codex.rate_limits 事件
-// API Key 账号：发送 GET /v1/models 捕获响应头
+// ProbeUsage retains the credential-error channel used by background probes.
+// Manual probes consume their own result, never a previous probe's error.
 func (g *OpenAIGateway) ProbeUsage(ctx context.Context, accountID int64, credentials map[string]string) *CodexUsageSnapshot {
-	if isOpenAIOAuthCredentials(credentials) {
-		return g.probeOAuthUsage(ctx, accountID, credentials)
+	result := g.probeUsage(ctx, accountID, credentials)
+	if strings.HasPrefix(result.problem, "HTTP 401:") || strings.HasPrefix(result.problem, "HTTP 403:") {
+		StoreProbeError(accountID, result.problem)
 	}
-	return g.probeAPIKeyUsage(ctx, accountID, credentials)
+	return result.snapshot
+}
+
+func (g *OpenAIGateway) probeUsage(ctx context.Context, accountID int64, credentials map[string]string) usageProbeResult {
+	var result usageProbeResult
+	if isOpenAIOAuthCredentials(credentials) {
+		result = g.probeOAuthUsage(ctx, accountID, credentials)
+	} else {
+		result = g.probeAPIKeyUsage(ctx, accountID, credentials)
+	}
+	if result.problem != "" {
+		return result
+	}
+	snapshot := result.snapshot
+	// A limit name alone can produce placeholder windows for display. It is
+	// not an observation and must not advance the timestamp of cached usage.
+	if snapshot != nil && (snapshot.CreditsHasCredits || hasCodexPrimaryWindowData(snapshot) || hasCodexSecondaryWindowData(snapshot) || snapshot.hasModelWindows()) {
+		StoreCodexUsage(accountID, snapshot)
+		return result
+	}
+	result.snapshot = nil
+	if !result.rateLimited {
+		result.problem = "探测失败：上游未返回用量数据"
+	}
+	return result
 }
 
 // probeAPIKeyUsage 通过 GET /v1/models 探测 API Key 账号用量
-func (g *OpenAIGateway) probeAPIKeyUsage(ctx context.Context, accountID int64, credentials map[string]string) *CodexUsageSnapshot {
+func (g *OpenAIGateway) probeAPIKeyUsage(ctx context.Context, accountID int64, credentials map[string]string) usageProbeResult {
 	account := &sdk.Account{ID: accountID, Credentials: credentials}
 	targetURL := buildAPIKeyURL(account, "/v1/models")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil
+		return usageProbeResult{problem: "探测请求构建失败"}
 	}
 	setAuthHeaders(req, account)
 
 	client := g.buildHTTPClient(account)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return usageProbeResult{problem: "探测请求失败"}
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	snapshot := parseCodexUsageFromHeaders(resp.Header)
-	if snapshot != nil {
-		StoreCodexUsage(accountID, snapshot)
-	}
-	// 401/403 标记为凭证错误
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
 		body, _ := readLimitedErrorBody(resp.Body)
-		g.logger.Warn("probe_apikey_credential_error",
-			sdk.LogFieldAccountID, accountID,
-			sdk.LogFieldStatus, resp.StatusCode,
-			sdk.LogFieldReason, truncate(string(body), 200),
-		)
-		StoreProbeError(accountID, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body)))
+		return usageProbeHTTPResponse(resp, body)
 	}
-	return snapshot
+	return usageProbeResult{snapshot: parseCodexUsageFromHeaders(resp.Header)}
+}
+
+func usageProbeHTTPResponse(resp *http.Response, body []byte) usageProbeResult {
+	status := resp.StatusCode
+	if status == http.StatusTooManyRequests {
+		return limitedUsageProbe(resp.Header, body, parseCodexUsageFromHeaders(resp.Header))
+	}
+	// Credential diagnostics are used internally for workspace membership checks.
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return usageProbeResult{problem: fmt.Sprintf("HTTP %d: %s", status, body)}
+	}
+	return usageProbeResult{problem: fmt.Sprintf("HTTP %d", status)}
+}
+
+func limitedUsageProbe(headers http.Header, body []byte, snapshot *CodexUsageSnapshot) usageProbeResult {
+	node, msg := openAIProblem(body)
+	delay := max(openAIResetDelay(node), execution.HTTPFailure(http.StatusTooManyRequests, headers).Failure.RetryAfter)
+	if delay <= 0 {
+		delay = parseRetryDelay(msg)
+	}
+	return usageProbeResult{snapshot: snapshot, rateLimited: true, retryAfter: delay}
 }
 
 // probeOAuthUsage 通过 SSE HTTP POST 到 ChatGPT Codex 端点探测 OAuth 账号用量
-func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, credentials map[string]string) *CodexUsageSnapshot {
+func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, credentials map[string]string) usageProbeResult {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -588,7 +624,7 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, cr
 				sdk.LogFieldAccountID, accountID,
 				sdk.LogFieldError, err,
 			)
-			return nil
+			return usageProbeResult{problem: "探测请求构建失败"}
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
@@ -598,7 +634,7 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, cr
 				sdk.LogFieldAccountID, accountID,
 				sdk.LogFieldError, authErr,
 			)
-			return nil
+			return usageProbeResult{problem: "探测凭证不可用"}
 		}
 		for key, values := range authHeaders {
 			for _, value := range values {
@@ -616,11 +652,7 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, cr
 				sdk.LogFieldAccountID, accountID,
 				sdk.LogFieldError, err,
 			)
-			return nil
-		}
-
-		if snapshot := parseCodexUsageFromHeaders(resp.Header); snapshot != nil {
-			StoreCodexUsage(accountID, snapshot)
+			return usageProbeResult{problem: "探测请求失败"}
 		}
 
 		if resp.StatusCode != http.StatusOK {
@@ -632,33 +664,56 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, accountID int64, cr
 				recovered = true
 				continue
 			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return usageProbeHTTPResponse(resp, body)
+			}
 			g.logger.Warn("probe_oauth_non_2xx",
 				sdk.LogFieldAccountID, accountID,
 				sdk.LogFieldStatus, resp.StatusCode,
 				sdk.LogFieldReason, truncate(string(body), 200),
 			)
-			// 401/403 标记为凭证错误，存入 probe error 缓存供 HandleRequest 查询
-			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-				StoreProbeError(accountID, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body)))
-			}
-			return GetCodexUsage(accountID)
+			return usageProbeHTTPResponse(resp, body)
 		}
 
-		// 读取 SSE 流，从 codex.rate_limits 事件中捕获用量
-		// 使用 bufio.Scanner 逐行读取，避免跨 chunk 边界截断不完整行
-		scanner := bufio.NewScanner(resp.Body)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if strings.HasPrefix(line, "data: ") {
-				data := strings.TrimPrefix(line, "data: ")
-				if snapshot := parseCodexUsageFromSSEEvent([]byte(data)); snapshot != nil {
-					StoreCodexUsage(accountID, snapshot)
-				}
-			}
-		}
+		// Only observations from this response can establish refresh success.
+		// Do not publish provisional headers if a later event reports failure.
+		result := readUsageProbe(resp)
 		_ = resp.Body.Close()
+		return result
+	}
+}
 
-		return GetCodexUsage(accountID)
+func readUsageProbe(resp *http.Response) usageProbeResult {
+	snapshot := parseCodexUsageFromHeaders(resp.Header)
+	reader := generation.NewSSEReader(resp.Body)
+	for {
+		_, data, err := reader.Read()
+		if err == io.EOF {
+			return usageProbeResult{snapshot: snapshot}
+		}
+		if err != nil {
+			return usageProbeResult{problem: "用量探测响应读取失败"}
+		}
+		if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+			continue
+		}
+		if !gjson.ValidBytes(data) {
+			return usageProbeResult{problem: "用量探测响应无效"}
+		}
+		event := gjson.GetBytes(data, "type").String()
+		if event == "error" || event == "response.failed" || event == "response.incomplete" ||
+			gjson.GetBytes(data, "error").Type != gjson.Null || gjson.GetBytes(data, "response.status").String() == "failed" {
+			var failure *responsesFailureError
+			if nativeDiagnosticStatus(0, data) == http.StatusTooManyRequests ||
+				errors.As(parseResponsesFailureEvent(event, data), &failure) && failure.StatusCode == http.StatusTooManyRequests {
+				return limitedUsageProbe(resp.Header, data, snapshot)
+			}
+			return usageProbeResult{problem: "上游用量探测失败"}
+		}
+		if next := parseCodexUsageFromSSEEvent(data); next != nil {
+			mergeCodexUsageSnapshot(next, snapshot)
+			snapshot = next
+		}
 	}
 }
 
@@ -704,15 +759,7 @@ func buildCodexUsageWindows(snapshot *CodexUsageSnapshot, limitName string, now 
 		)
 	}
 
-	hasModelWindows := hasCodexWindowData(
-		snapshot.BengalfoxPrimaryUsedPercent,
-		snapshot.BengalfoxPrimaryResetAfterSeconds,
-		snapshot.BengalfoxPrimaryWindowMinutes,
-	) || hasCodexWindowData(
-		snapshot.BengalfoxSecondaryUsedPercent,
-		snapshot.BengalfoxSecondaryResetAfterSeconds,
-		snapshot.BengalfoxSecondaryWindowMinutes,
-	)
+	hasModelWindows := snapshot.hasModelWindows()
 	rawLimitName := strings.TrimSpace(limitName)
 	if rawLimitName == "" {
 		rawLimitName = strings.TrimSpace(snapshot.LimitName)
@@ -880,31 +927,16 @@ func (g *OpenAIGateway) HandleRequest(ctx context.Context, method, path, _ strin
 			if errMsg := GetProbeError(a.ID); errMsg != "" {
 				probeErrors = append(probeErrors, accountUsageError{ID: a.ID, Message: errMsg})
 			}
-			snapshot := GetCodexUsage(a.ID)
-			if snapshot == nil {
-				snapshot = g.ProbeUsage(ctx, a.ID, a.Credentials)
-			}
-			// 再次检查（ProbeUsage 刚产生的错误）
-			if errMsg := GetProbeError(a.ID); errMsg != "" {
-				probeErrors = append(probeErrors, accountUsageError{ID: a.ID, Message: errMsg})
-			}
-			if snapshot == nil {
-				continue
-			}
-
-			usage := accountUsageInfo{
-				UpdatedAt: snapshot.CapturedAt.UTC().Format(time.RFC3339),
-				Windows:   buildCodexUsageWindows(snapshot, snapshot.LimitName, now),
-			}
-			// Credits
-			if snapshot.CreditsHasCredits {
-				usage.Credits = &accountUsageCredits{
-					Balance:   snapshot.CreditsBalance,
-					Unlimited: snapshot.CreditsUnlimited,
+			probe := usageProbeResult{snapshot: GetCodexUsage(a.ID)}
+			if probe.snapshot == nil {
+				probe = g.probeUsage(ctx, a.ID, a.Credentials)
+				if probe.problem != "" {
+					probeErrors = append(probeErrors, accountUsageError{ID: a.ID, Message: probe.problem})
+					continue
 				}
 			}
-
-			if len(usage.Windows) > 0 || usage.Credits != nil {
+			usage := probe.info(now)
+			if usage.RateLimited || len(usage.Windows) > 0 || usage.Credits != nil {
 				result[strconv.FormatInt(a.ID, 10)] = usage
 			}
 		}
@@ -923,25 +955,11 @@ func (g *OpenAIGateway) HandleRequest(ctx context.Context, method, path, _ strin
 		if err := json.Unmarshal(body, &req); err != nil || req.ID == 0 {
 			return http.StatusBadRequest, nil, jsonError("invalid request body"), nil
 		}
-		// ProbeUsage 内部会把结果写入 codex usage 缓存（见 probe*Usage 实现），
-		// 后续 usage/accounts 会直接读到新鲜数据；这里也顺手构造响应体，让调用方
-		// 可以立即拿到探测结果，而不需要再轮询一次 usage/accounts。
-		snapshot := g.ProbeUsage(ctx, req.ID, req.Credentials)
-		probeErr := GetProbeError(req.ID)
-		resp := map[string]any{}
-		if snapshot != nil {
-			now := time.Now()
-			resp["windows"] = buildCodexUsageWindows(snapshot, snapshot.LimitName, now)
-			resp["updated_at"] = snapshot.CapturedAt.UTC().Format(time.RFC3339)
+		probe := g.probeUsage(ctx, req.ID, req.Credentials)
+		if probe.problem != "" {
+			return http.StatusOK, nil, jsonError(probe.problem), nil
 		}
-		if probeErr != "" {
-			resp["error"] = probeErr
-		}
-		if snapshot == nil && probeErr == "" {
-			// 探测失败但没捕获具体错误（ProbeUsage 内部日志有，但这里给调用方一个兜底提示）。
-			resp["error"] = "探测失败：上游未返回 rate_limits 事件"
-		}
-		return http.StatusOK, nil, jsonMarshal(resp), nil
+		return http.StatusOK, nil, jsonMarshal(probe.info(time.Now())), nil
 
 	case "oauth/start":
 		resp, err := g.StartOAuth(context.Background(), &OAuthStartRequest{})

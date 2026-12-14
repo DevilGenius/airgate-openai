@@ -228,6 +228,11 @@ func codexWindowPointers(usedPercent float64, resetAfterSeconds int, windowMinut
 	return &used, &reset, &minutes
 }
 
+func (s *CodexUsageSnapshot) hasModelWindows() bool {
+	return hasCodexWindowData(s.BengalfoxPrimaryUsedPercent, s.BengalfoxPrimaryResetAfterSeconds, s.BengalfoxPrimaryWindowMinutes) ||
+		hasCodexWindowData(s.BengalfoxSecondaryUsedPercent, s.BengalfoxSecondaryResetAfterSeconds, s.BengalfoxSecondaryWindowMinutes)
+}
+
 func hasCodexPrimaryWindowData(s *CodexUsageSnapshot) bool {
 	return hasCodexWindowData(s.PrimaryUsedPercent, s.PrimaryResetAfterSeconds, s.PrimaryWindowMinutes)
 }
@@ -358,7 +363,7 @@ func parseCodexUsageFromHeaders(h http.Header) *CodexUsageSnapshot {
 	if limitName == "" {
 		limitName = h.Get("x-codex-limit-name")
 	}
-	if primaryStr == "" && secondaryStr == "" && bengalfoxPrimaryStr == "" && bengalfoxSecondaryStr == "" && limitName == "" {
+	if primaryStr == "" && secondaryStr == "" && bengalfoxPrimaryStr == "" && bengalfoxSecondaryStr == "" && limitName == "" && !strings.EqualFold(h.Get("x-codex-credits-has-credits"), "true") {
 		return nil
 	}
 
@@ -422,7 +427,8 @@ func parseCodexUsageFromSSEEvent(data []byte) *CodexUsageSnapshot {
 		return nil
 	}
 	rl := ev.RateLimits
-	if rl.Primary.UsedPercent == 0 && rl.Secondary.UsedPercent == 0 {
+	if !hasCodexWindowData(rl.Primary.UsedPercent, rl.Primary.ResetAfterSeconds, rl.Primary.WindowMinutes) &&
+		!hasCodexWindowData(rl.Secondary.UsedPercent, rl.Secondary.ResetAfterSeconds, rl.Secondary.WindowMinutes) {
 		return nil
 	}
 	return &CodexUsageSnapshot{
