@@ -8,14 +8,29 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
-// Explicit per-output rate cards only. This scheme never estimates image
-// tokens, derives a price from resolution, or triggers an implicit retry.
 const imageMeterScheme = "openai.images.outputs"
+
+// The same disjoint buckets used by token meters are observations here.
+// A rate card can only charge the delivered image count.
+func imageOutputMeter() metering.Scheme {
+	return metering.Scheme{
+		ID: imageMeterScheme, Version: 1, Dimensions: []string{metering.OutputImages},
+		Observations: append(metering.TokenDimensions(), "input_text_tokens", metering.InputImageTokens, "image_size"),
+	}
+}
+
+// Request-local state. Do not retain the prompt, image data or multipart body.
+type imageMeter struct {
+	model, size, quality string
+	input                imagesInputTokenEstimate
+}
 
 var (
 	imageGenerate = protocol.Interface{Protocol: "images", Operation: taskTypeImageGenerate, Transport: "http"}
@@ -31,7 +46,7 @@ func imageEndpoint(edit bool, rule execution.BaseURLRule) execution.Endpoint {
 	return e
 }
 
-func encodeImage(ctx context.Context, req execution.Request, fields map[string]jsontext.Value) ([]byte, string, error) {
+func (m *imageMeter) encode(ctx context.Context, req execution.Request, fields map[string]jsontext.Value) ([]byte, string, error) {
 	const contentType = "application/json"
 	edit := req.Interface == imageEdit
 	for field := range fields {
@@ -58,12 +73,17 @@ func encodeImage(ctx context.Context, req execution.Request, fields map[string]j
 	delete(fields, "stream")
 	fields["model"], _ = json.Marshal(req.Model)
 	data, err := json.Marshal(fields)
-	if !edit || err != nil {
-		return data, contentType, err
-	}
-	parsed, err := parseImagesJSON(data, true)
 	if err != nil {
-		return nil, "", errors.New("invalid image edit input")
+		return nil, "", err
+	}
+	parsed, err := parseImagesJSON(data, edit)
+	if err != nil {
+		return nil, "", errors.New("invalid image input")
+	}
+	m.model, m.size, m.quality = req.Model, parsed.Size, parsed.Quality
+	m.input.TextTokens = estimatePromptTokens(parsed.Prompt)
+	if !edit {
+		return data, contentType, nil
 	}
 	// Never introduce a secondary network request through an edit reference.
 	for _, ref := range append(parsed.Images, parsed.Mask) {
@@ -75,24 +95,71 @@ func encodeImage(ctx context.Context, req execution.Request, fields map[string]j
 	if err != nil {
 		return nil, "", errors.New("invalid inline edit image")
 	}
+	m.input.ImageTokens = estimateGPTImageInputTokensForImages(parsed.Images, parsed.Size)
 	return data, mime, nil
 }
 
-func imageMeasurement(data []byte) (*metering.Measurement, error) {
+func (m imageMeter) finish(data []byte) ([]byte, *metering.Measurement, error) {
 	var result struct {
 		Error *jsontext.Value `json:"error"`
+		Usage jsontext.Value  `json:"usage"`
+		Model string          `json:"model"`
+		Size  string          `json:"size"`
 		Data  []struct {
-			B64 string `json:"b64_json"`
-			URL string `json:"url"`
+			Size string `json:"size"`
+			B64  string `json:"b64_json"`
+			URL  string `json:"url"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(data, &result) != nil || result.Error != nil || len(result.Data) == 0 {
-		return nil, errors.New("missing image output")
+		return nil, nil, errors.New("missing image output")
 	}
+	size := normalizeImagesResponseSize(result.Size)
 	for _, image := range result.Data {
 		if strings.TrimSpace(image.B64) == "" && strings.TrimSpace(image.URL) == "" {
-			return nil, errors.New("invalid image output")
+			return nil, nil, errors.New("invalid image output")
+		}
+		if size == "" {
+			size = normalizeImagesResponseSize(image.Size)
+			if size == "" && image.B64 != "" {
+				size, _ = imageActualSizeFromBase64(image.B64)
+			}
 		}
 	}
-	return &metering.Measurement{Scheme: imageMeterScheme, Version: 1, Complete: true, Items: []metering.Item{{Dimensions: map[string]string{metering.OutputImages: strconv.Itoa(len(result.Data))}}}}, nil
+	if size == "" {
+		size = normalizeImagesResponseSize(m.size)
+	}
+	if name := strings.TrimSpace(result.Model); name != "" {
+		m.model = name
+	}
+	count := len(result.Data)
+	reported := gjson.ParseBytes(result.Usage)
+	tokens := resolveImageTokens(m.model, m.input, size, m.quality, count, reported)
+	body, err := tokens.writeResponse(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	attrs := tokens.observations()
+	if size != "" {
+		attrs["image_size"] = size
+	}
+	return body, &metering.Measurement{
+		Scheme: imageMeterScheme, Version: 1, Complete: true,
+		Items: []metering.Item{{Dimensions: map[string]string{metering.OutputImages: strconv.Itoa(count)}, Attributes: attrs}},
+	}, nil
+}
+
+func (u imageTokenUsage) observations() map[string]string {
+	input, read, write := u.inputBuckets()
+	attrs := map[string]string{
+		"input": strconv.Itoa(input), "output": strconv.Itoa(u.Output),
+		"input_text_tokens": strconv.Itoa(u.Input.TextTokens), metering.InputImageTokens: strconv.Itoa(u.Input.ImageTokens),
+	}
+	if read > 0 {
+		attrs["cache_read"] = strconv.Itoa(read)
+	}
+	if write > 0 {
+		attrs["cache_write"] = strconv.Itoa(write)
+	}
+	return attrs
 }

@@ -356,44 +356,6 @@ func shouldRetryImageFallback(outcome sdk.ForwardOutcome, err error) bool {
 	return !isImageSafetyRejectionText(reason)
 }
 
-// calculateGPTImageOutputTokensForImages 按 gpt-image 系列的分档 token 计算器估算出图
-// token（gpt-image-2 / 2.5 / 1 / 1.5 共用；其它模型返回 0，交给上游 usage 回显兜底）。
-func calculateGPTImageOutputTokensForImages(modelName, size, quality string, numImages int) int {
-	if numImages <= 0 || !isGPTImageModel(modelName) {
-		return 0
-	}
-	if _, _, ok := parseImageSize(size); !ok {
-		size = "1024x1024"
-	}
-	tokens, err := GPTImageTokenCalculator{}.Calculate(size, normalizeImageQualityDefaultMedium(quality))
-	if err != nil {
-		return 0
-	}
-	return tokens * numImages
-}
-
-func estimateGPTImageInputTokensForImages(refs []string, fallbackSize string) int {
-	if len(refs) == 0 {
-		return 0
-	}
-	calc := GPTImageTokenCalculator{}
-	fallbackTokens := -1
-	total := 0
-	for _, ref := range refs {
-		if width, height, ok := imageDimensionsFromRef(ref); ok {
-			if tokens, err := calc.CalculateDimensionsDefaultQuality(width, height); err == nil {
-				total += tokens
-				continue
-			}
-		}
-		if fallbackTokens < 0 {
-			fallbackTokens = gptImageInputFallbackTokens(calc, fallbackSize)
-		}
-		total += fallbackTokens
-	}
-	return total
-}
-
 func imageDimensionsFromRef(ref string) (int, int, bool) {
 	if !strings.HasPrefix(ref, "data:") {
 		return 0, 0, false
@@ -427,15 +389,6 @@ func imageDimensionsFromBytes(data []byte) (int, int, bool) {
 		return 0, 0, false
 	}
 	return cfg.Width, cfg.Height, true
-}
-
-func gptImageInputFallbackTokens(calc GPTImageTokenCalculator, fallbackSize string) int {
-	size := normalizeImagesResponseSize(fallbackSize)
-	if size == "" {
-		size = "1024x1024"
-	}
-	tokens, _ := calc.CalculateDefaultQuality(size)
-	return tokens
 }
 
 // estimateImageGenOutputTokens 汇总所有 image_generation_call 的估算 token 数。
@@ -485,18 +438,6 @@ func (h *imagesSilentHandler) OnRawEvent(eventType string, data []byte) {
 		return
 	}
 	h.timing.observe(eventType, data)
-}
-
-// estimatePromptTokens 对用户 prompt 做粗略 token 估算。
-// 不引入 tokenizer 依赖：按 rune 数 / 3 向上取整，中英混合 prompt 都接近 OpenAI
-// 实际分词数量级。gpt-image 系列 input 单价 $5/1M，即便误差 50% 每千字也只有
-// 几分钱差异，对总价（图像 output 主导）影响可忽略。
-func estimatePromptTokens(prompt string) int {
-	runes := len([]rune(prompt))
-	if runes == 0 {
-		return 0
-	}
-	return (runes + 2) / 3
 }
 
 func imageGenerationBillingModel(responseModel, requestModel string) string {
@@ -1845,15 +1786,6 @@ func buildImagesToolCreateMsgWithUsage(
 	return msg, req.N, estimate, nil
 }
 
-type imagesInputTokenEstimate struct {
-	TextTokens  int
-	ImageTokens int
-}
-
-func (e imagesInputTokenEstimate) Total() int {
-	return e.TextTokens + e.ImageTokens
-}
-
 // forwardImagesViaResponsesTool 把 OpenAI Images REST 请求翻译成 Responses API
 // 的 image_generation tool 调用，跑 OAuth WS 通道，最后把生成的 base64
 // 图像重新包装成 Images REST 响应返回给客户端。
@@ -2654,68 +2586,6 @@ func applyImagesResponseMetadata(body []byte, opts imagesResponseOptions, summar
 	return updated
 }
 
-func applyImagesResponseUsage(body []byte, opts imagesResponseOptions, outputTokens int) []byte {
-	if len(body) == 0 {
-		return body
-	}
-	updated := body
-	usageNode := gjson.GetBytes(updated, "usage")
-	existingInputNode := usageNode.Get("input_tokens")
-	existingOutputNode := usageNode.Get("output_tokens")
-	existingTextNode := usageNode.Get("input_tokens_details.text_tokens")
-	existingImageNode := usageNode.Get("input_tokens_details.image_tokens")
-
-	textTokens := 0
-	switch {
-	case existingTextNode.Exists():
-		textTokens = int(existingTextNode.Int())
-	case existingInputNode.Exists():
-		textTokens = int(existingInputNode.Int())
-		if existingImageNode.Exists() {
-			imageTokens := int(existingImageNode.Int())
-			if imageTokens > 0 && textTokens >= imageTokens {
-				textTokens -= imageTokens
-			}
-		}
-	case opts.RequestTextInputTokens > 0:
-		textTokens = opts.RequestTextInputTokens
-	}
-
-	imageInputTokens := int(existingImageNode.Int())
-	if opts.RequestImageInputTokens > 0 {
-		imageInputTokens = opts.RequestImageInputTokens
-	}
-	if outputTokens <= 0 && existingOutputNode.Exists() {
-		outputTokens = int(existingOutputNode.Int())
-	}
-	inputTokens := textTokens + imageInputTokens
-	if inputTokens+outputTokens == 0 && !usageNode.Exists() {
-		return body
-	}
-	var err error
-	updated, err = sjson.SetBytes(updated, "usage.input_tokens", inputTokens)
-	if err != nil {
-		return body
-	}
-	updated, err = sjson.SetBytes(updated, "usage.output_tokens", outputTokens)
-	if err != nil {
-		return body
-	}
-	updated, err = sjson.SetBytes(updated, "usage.total_tokens", inputTokens+outputTokens)
-	if err != nil {
-		return body
-	}
-	updated, err = sjson.SetBytes(updated, "usage.input_tokens_details.text_tokens", textTokens)
-	if err != nil {
-		return body
-	}
-	updated, err = sjson.SetBytes(updated, "usage.input_tokens_details.image_tokens", imageInputTokens)
-	if err != nil {
-		return body
-	}
-	return updated
-}
-
 type imagesResponseSummary struct {
 	NumImages   int
 	BillingSize string
@@ -2800,9 +2670,7 @@ func buildImagesErrorBodyWithCode(status int, code, message string) []byte {
 // 若从 body 读到空串就回退到请求侧传入的 fallbackModel，否则 fillCost 会因
 // 查不到定价而把 InputCost / OutputCost 置零，账单会失真。
 //
-// 计费字段复用 parseUsage：gpt-image 系列返回的
-// usage.input_tokens / usage.output_tokens / usage.input_tokens_details.cached_tokens
-// 与 Responses API 字段同构，parseUsage 已经处理了 cached token 扣减。
+// 响应和用量记录共用一次计算；缓存等输入子项只在写入统计时拆分。
 type imagesResponseOptions struct {
 	IsEdit                  bool
 	BillingSize             string
@@ -2843,13 +2711,13 @@ func handleImagesResponseWithLogger(logger *slog.Logger, resp *http.Response, st
 	}
 	summary := summarizeImagesResponseForBilling(body, opts.BillingSize, opts.ForceBillingSize)
 	body = applyImagesResponseMetadata(body, opts, summary)
-	imageOutputTokens := calculateGPTImageOutputTokensForImages(modelName, summary.BillingSize, opts.RequestQuality, summary.NumImages)
-	if !isGPTImageModel(modelName) {
-		opts.RequestImageInputTokens = 0
+	reported := gjson.GetBytes(body, "usage")
+	input := imagesInputTokenEstimate{TextTokens: opts.RequestTextInputTokens, ImageTokens: opts.RequestImageInputTokens}
+	tokens := resolveImageTokens(modelName, input, summary.BillingSize, opts.RequestQuality, summary.NumImages, reported)
+	if updated, err := tokens.writeResponse(body); err == nil {
+		body = updated
 	}
-	body = applyImagesResponseUsage(body, opts, imageOutputTokens)
 
-	parsed := parseUsage(body)
 	headers := resp.Header.Clone()
 	if headers.Get("Content-Length") != "" {
 		headers.Set("Content-Length", strconv.Itoa(len(body)))
@@ -2863,8 +2731,9 @@ func handleImagesResponseWithLogger(logger *slog.Logger, resp *http.Response, st
 	)
 
 	elapsed := time.Since(start)
-	usage := newTokenUsage(modelName, "", parsed.inputTokens, parsed.outputTokens, parsed.cachedInputTokens, parsed.cacheCreationTokens, 0, elapsed.Milliseconds())
-	setUsageInputTokenDetails(usage, parsed.textInputTokens, parsed.imageInputTokens)
+	ordinary, cached, written := tokens.inputBuckets()
+	usage := newTokenUsage(modelName, "", ordinary, tokens.Output, cached, written, 0, elapsed.Milliseconds())
+	setUsageInputTokenDetails(usage, tokens.Input.TextTokens, tokens.Input.ImageTokens)
 	fillUsageCostPerImageBySize(usage, summary.NumImages, summary.BillingSize)
 
 	outcome := sdk.ForwardOutcome{

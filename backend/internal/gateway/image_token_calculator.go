@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -10,6 +11,54 @@ const (
 	gptImageTokenFormulaScale = int64(4_000_000)
 	gptImageDefaultQuality    = "high"
 )
+
+// Images API estimates are independent of prices. A prompt is counted once,
+// input references use high quality, and output quality defaults to medium.
+func estimatePromptTokens(prompt string) int {
+	return (utf8.RuneCountInString(prompt) + 2) / 3
+}
+
+func imageTokenDimensions(size string) (int, int) {
+	if w, h, ok := parseImageSize(size); ok {
+		return w, h
+	}
+	return 1024, 1024
+}
+
+func calculateGPTImageOutputTokensForImages(model, size, quality string, count int) int {
+	if count <= 0 || !isGPTImageModel(model) {
+		return 0
+	}
+	w, h := imageTokenDimensions(size)
+	tokens, err := GPTImageTokenCalculator{}.CalculateDimensions(w, h, normalizeImageQualityDefaultMedium(quality))
+	if err != nil {
+		return 0
+	}
+	return tokens * count
+}
+
+func gptImageInputFallbackTokens(calc GPTImageTokenCalculator, size string) int {
+	tokens, _ := calc.CalculateDimensionsDefaultQuality(imageTokenDimensions(size))
+	return tokens
+}
+
+func estimateGPTImageInputTokensForImages(refs []string, fallbackSize string) int {
+	calc := GPTImageTokenCalculator{}
+	total, unknown := 0, 0
+	for _, ref := range refs {
+		if w, h, ok := imageDimensionsFromRef(ref); ok {
+			if tokens, err := calc.CalculateDimensionsDefaultQuality(w, h); err == nil {
+				total += tokens
+				continue
+			}
+		}
+		unknown++
+	}
+	if unknown > 0 {
+		total += unknown * gptImageInputFallbackTokens(calc, fallbackSize)
+	}
+	return total
+}
 
 // GPTImageTokenCalculator mirrors OpenAI's GPT Image 2 token calculator:
 // size + low/medium/high quality -> estimated image tokens.

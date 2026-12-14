@@ -41,7 +41,7 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule), imageEndpoint(false, apiRule), imageEndpoint(true, apiRule)}},
 			{ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses", oauthRule)}},
 		},
-		MeterSchemes: []metering.Scheme{generation.TokenMeter("responses"), {ID: imageMeterScheme, Version: 1, Dimensions: []string{metering.OutputImages}}},
+		MeterSchemes: []metering.Scheme{generation.TokenMeter("responses"), imageOutputMeter()},
 	}, nil
 }
 
@@ -119,12 +119,13 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid model field"), nil
 	}
+	var images imageMeter
 	contentType := "application/json"
 	if image {
 		if stream {
 			return executionFailure(execution.NotSent, execution.Unsupported, "streaming image operation unavailable"), nil
 		}
-		encoded, contentType, err = encodeImage(ctx, req, body)
+		encoded, contentType, err = images.encode(ctx, req, body)
 		if err != nil {
 			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
 		}
@@ -222,7 +223,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		// A buffered upstream exposes one observable response, not a stream.
 		result.Timing.Observe(start, false)
 		if image {
-			result.Usage, err = imageMeasurement(data)
+			data, result.Usage, err = images.finish(data)
 			if err != nil {
 				return result, err
 			}
