@@ -169,10 +169,15 @@ func initialRejection(result execution.Result, data []byte, started bool) bool {
 		!gjson.GetBytes(data, "output").Exists() && !gjson.GetBytes(data, "choices").Exists()
 }
 
-// Only a first-frame explicit rejection can prove that no work happened.
-// A late error may affect health, but must retain usage and never allow replay.
+// A first-frame explicit rejection can prove that no work happened. An
+// overload is a classified terminal result, not proof of non-execution.
 func nativeEventFailure(result execution.Result, data []byte, started bool) (execution.Result, error) {
 	result = applyNativePolicy(result.WithUpstreamError(data))
+	if result.Failure.Class == execution.Transient && result.Failure.Scope == execution.ScopeModelFamily &&
+		result.Usage == nil && result.Timing.FirstTokenMs == 0 {
+		// Preserve PossiblyExecuted and let Core decide whether it can switch routes.
+		return result, nil
+	}
 	if initialRejection(result, data, started) {
 		node, _ := openAIProblem(data)
 		kind, code := node.Get("type").String(), node.Get("code").String()

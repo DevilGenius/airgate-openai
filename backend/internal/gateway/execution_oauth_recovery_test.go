@@ -13,6 +13,29 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
+func TestOAuthOverloadIsClassifiedWithoutClaimingNonExecution(t *testing.T) {
+	const overloaded = `{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}`
+	for _, prefix := range []string{"", `{"type":"response.created"}`, `{"type":"response.output_text.delta","delta":"text"}`} {
+		events := []string{overloaded}
+		if prefix != "" {
+			events = append([]string{prefix}, events...)
+		}
+		r, err := consumeNativeOAuth(t.Context(), "1", new(nativeExecutionSink), false, time.Now(), execution.Timing{}, func() ([]byte, []byte, error) {
+			data := []byte(events[0])
+			events = events[1:]
+			return data, data, nil
+		})
+		if r.Validate() != nil || r.Evidence != execution.PossiblyExecuted || r.Failure == nil || r.Failure.Class != execution.Transient ||
+			r.Failure.Scope != execution.ScopeModelFamily || r.Failure.HTTPStatus != 0 || string(r.UpstreamErrorBody()) != overloaded {
+			t.Fatalf("incorrect overload facts: %+v %v", r, err)
+		}
+		output := strings.Contains(prefix, "output_text")
+		if (err != nil) != output || (r.Timing.FirstTokenMs != 0) != output {
+			t.Fatalf("prefix=%s timing=%+v err=%v", prefix, r.Timing, err)
+		}
+	}
+}
+
 func TestOAuthFailureRetainsTerminalMeasurementsAndForbidsReplay(t *testing.T) {
 	const usage = `{"input_tokens":123,"output_tokens":7,"input_tokens_details":{"cached_tokens":0}}`
 	const limit = `{"type":"invalid_request_error","code":"unsupported_parameter","param":"max_output_tokens"}`
