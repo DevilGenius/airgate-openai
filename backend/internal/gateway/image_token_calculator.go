@@ -64,20 +64,6 @@ func estimateGPTImageInputTokensForImages(refs []string, fallbackSize string) in
 // size + low/medium/high quality -> estimated image tokens.
 type GPTImageTokenCalculator struct{}
 
-// Calculate parses size as WIDTHxHEIGHT and returns GPT Image 2 image tokens for one image.
-func (GPTImageTokenCalculator) Calculate(size, quality string) (int, error) {
-	width, height, ok := parseImageSize(size)
-	if !ok {
-		return 0, fmt.Errorf("size 格式无效，应为 WIDTHxHEIGHT")
-	}
-	return calculateGPTImageTokens(width, height, quality)
-}
-
-// CalculateDefaultQuality parses size and calculates tokens with the default high quality.
-func (c GPTImageTokenCalculator) CalculateDefaultQuality(size string) (int, error) {
-	return c.Calculate(size, gptImageDefaultQuality)
-}
-
 // CalculateDimensions returns GPT Image 2 image tokens for one image.
 func (GPTImageTokenCalculator) CalculateDimensions(width, height int, quality string) (int, error) {
 	return calculateGPTImageTokens(width, height, quality)

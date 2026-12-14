@@ -185,38 +185,6 @@ func writeImageOutcomeErrorSSE(w http.ResponseWriter, outcome sdk.ForwardOutcome
 // 避免多张大图导致上游超时或拒绝。
 const maxEditInputImageBytes = 4 * 1024 * 1024
 
-// imageGenOutputTokenTable 按 OpenAI 官方 image_generation tool 的 token 换算表，
-// 用于 ChatGPT OAuth 账号（上游 tool_usage.image_gen 永远为 0）时估算 output token。
-// 数值引自 OpenAI Images pricing 文档的 "Image output tokens per image" 一栏。
-//
-//	quality    1024×1024   1024×1536 / 1536×1024
-//	low           272              408
-//	medium       1056             1584
-//	high         4160             6240
-var imageGenOutputTokenTable = map[string]map[string]int{
-	"1024x1024": {"low": 272, "medium": 1056, "high": 4160},
-	"1024x1536": {"low": 408, "medium": 1584, "high": 6240},
-	"1536x1024": {"low": 408, "medium": 1584, "high": 6240},
-}
-
-// lookupImageGenOutputTokens 根据 size / quality 估算单张图像的 output token 数。
-// quality="auto" / "" 统一当 medium 处理（与 OpenAI 默认一致）。
-// 未知 size 回退到 1024×1024 medium（1056）。
-func lookupImageGenOutputTokens(size, quality string) int {
-	q := strings.ToLower(strings.TrimSpace(quality))
-	if q == "" || q == "auto" {
-		q = "medium"
-	}
-	s := strings.ToLower(strings.TrimSpace(size))
-	if row, ok := imageGenOutputTokenTable[s]; ok {
-		if v, ok := row[q]; ok {
-			return v
-		}
-		return row["medium"]
-	}
-	return 1056
-}
-
 func normalizeImageQualityDefaultMedium(quality string) string {
 	q := strings.ToLower(strings.TrimSpace(quality))
 	if q == "" || strings.EqualFold(q, "auto") {
@@ -391,15 +359,6 @@ func imageDimensionsFromBytes(data []byte) (int, int, bool) {
 	return cfg.Width, cfg.Height, true
 }
 
-// estimateImageGenOutputTokens 汇总所有 image_generation_call 的估算 token 数。
-func estimateImageGenOutputTokens(calls []ImageGenCall) int {
-	total := 0
-	for _, c := range calls {
-		total += lookupImageGenOutputTokens(c.Size, c.Quality)
-	}
-	return total
-}
-
 // isImagesRequest 判断给定路径是否为 Images API 请求（含文生图与图生图）。
 // 用于在 forwardAPIKey 响应解析阶段分流到 handleImagesResponse，
 // 以及在 forwardHTTP 入口守卫 OAuth 账号分流到 forwardImagesViaResponsesTool。
@@ -476,18 +435,10 @@ type imagesRequest struct {
 	Mask          string   // inpainting 掩膜，形式同 Images
 }
 
-// parseImagesRequest 把原始请求体按内容类型解析成 imagesRequest。
-// /generations 只支持 application/json；/edits 同时支持 JSON（image 字段是 data URL/http(s) URL/数组）
-// 与 multipart/form-data（OpenAI SDK 标准）。
-func buildAPIKeyImagesEditMultipartBody(body []byte, contentType string) ([]byte, string, error) {
-	multipartBody, multipartContentType, _, err := buildAPIKeyImagesEditMultipartBodyWithRequest(body, contentType)
-	return multipartBody, multipartContentType, err
-}
-
-func buildAPIKeyImagesEditMultipartBodyWithRequest(body []byte, contentType string, contexts ...context.Context) ([]byte, string, *imagesRequest, error) {
+func buildAPIKeyImagesEditMultipartBody(body []byte, contentType string, contexts ...context.Context) ([]byte, string, error) {
 	req, err := parseImagesRequest(body, contentType, true)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
 
 	var buf bytes.Buffer
@@ -518,7 +469,7 @@ func buildAPIKeyImagesEditMultipartBodyWithRequest(body []byte, contentType stri
 		mimeType, data, err := readImageRefBytes(ref, maxEditInputImageBytes, contexts...)
 		if err != nil {
 			_ = mw.Close()
-			return nil, "", nil, err
+			return nil, "", err
 		}
 		if i == 0 {
 			if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
@@ -528,7 +479,7 @@ func buildAPIKeyImagesEditMultipartBodyWithRequest(body []byte, contentType stri
 		}
 		if err := writeMultipartImageBytes(mw, fieldName, fmt.Sprintf("image-%d", i+1), mimeType, data); err != nil {
 			_ = mw.Close()
-			return nil, "", nil, err
+			return nil, "", err
 		}
 	}
 	if req.Mask != "" {
@@ -536,24 +487,24 @@ func buildAPIKeyImagesEditMultipartBodyWithRequest(body []byte, contentType stri
 		mimeType, data, err := readImageRefBytes(req.Mask, 0, contexts...)
 		if err != nil {
 			_ = mw.Close()
-			return nil, "", nil, err
+			return nil, "", err
 		}
 		if firstImageWidth > 0 && firstImageHeight > 0 {
 			data, mimeType, err = resizeMaskToImageSize(data, mimeType, firstImageWidth, firstImageHeight)
 			if err != nil {
 				_ = mw.Close()
-				return nil, "", nil, err
+				return nil, "", err
 			}
 		}
 		if err := writeMultipartImageBytes(mw, "mask", "mask", mimeType, data); err != nil {
 			_ = mw.Close()
-			return nil, "", nil, err
+			return nil, "", err
 		}
 	}
 	if err := mw.Close(); err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
-	return buf.Bytes(), mw.FormDataContentType(), req, nil
+	return buf.Bytes(), mw.FormDataContentType(), nil
 }
 
 func writeMultipartImageBytes(mw *multipart.Writer, fieldName, baseName, mimeType string, data []byte) error {
@@ -1285,7 +1236,7 @@ func prepareAPIKeyImageRequest(ctx context.Context, req *providerRequest, reqPat
 		opts = imagesResponseOptionsFromRequestBody(req.Body, contentType, isImageEdit)
 	}
 	if isImageEdit && !isMultipart {
-		body, nextContentType, _, err := buildAPIKeyImagesEditMultipartBodyWithRequest(req.Body, contentType, ctx)
+		body, nextContentType, err := buildAPIKeyImagesEditMultipartBody(req.Body, contentType, ctx)
 		if err != nil {
 			return opts, err
 		}
@@ -1659,24 +1610,8 @@ func classifyImageGenCallFailures(failures []ImageGenCallFailure, fallbackDetail
 }
 
 // buildImagesToolCreateMsg 把 Images REST 请求体翻译成 Responses API 的
-// response.create 消息（tools 数组带一个 image_generation 项）。
-// 返回：上游消息 bytes；n（当前固定 1）；input 估算的 token 数（用于计费）。
-//
-// contentType 仅在 isEdit=true 时需要（可能是 multipart/form-data）。
+// response.create 消息，并分别返回文本和图片输入估算。
 func buildImagesToolCreateMsg(
-	body []byte,
-	contentType string,
-	isEdit bool,
-	session openAISessionResolution,
-) ([]byte, int, int, error) {
-	msg, n, estimate, err := buildImagesToolCreateMsgWithUsage(body, contentType, isEdit, session)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	return msg, n, estimate.Total(), nil
-}
-
-func buildImagesToolCreateMsgWithUsage(
 	body []byte,
 	contentType string,
 	isEdit bool,
@@ -1888,7 +1823,7 @@ func (g *OpenAIGateway) generateImagesViaResponsesTool(ctx context.Context, req 
 				Duration: time.Since(start),
 			}, nil
 		}
-		createMsg, attemptN, attemptInputEstimate, err := buildImagesToolCreateMsgWithUsage(attemptBody, attemptContentType, isEdit, session, ctx)
+		createMsg, attemptN, attemptInputEstimate, err := buildImagesToolCreateMsg(attemptBody, attemptContentType, isEdit, session, ctx)
 		if err != nil {
 			if errors.Is(err, errImageProcessingBusy) {
 				return imageProcessingBusyOutcome(time.Since(start)), nil
@@ -2664,13 +2599,7 @@ func buildImagesErrorBodyWithCode(status int, code, message string) []byte {
 	return b
 }
 
-// handleImagesResponse 处理 OpenAI Images API 的非流式响应。
-//
-// 与 handleNonStreamResponse 的差异：Images 响应体通常不包含 model 字段，
-// 若从 body 读到空串就回退到请求侧传入的 fallbackModel，否则 fillCost 会因
-// 查不到定价而把 InputCost / OutputCost 置零，账单会失真。
-//
-// 响应和用量记录共用一次计算；缓存等输入子项只在写入统计时拆分。
+// imagesResponseOptions 保存转发请求的图片参数和输入估算。
 type imagesResponseOptions struct {
 	IsEdit                  bool
 	BillingSize             string
@@ -2682,15 +2611,8 @@ type imagesResponseOptions struct {
 	ForceBillingSize        bool
 }
 
-func handleImagesResponse(resp *http.Response, start time.Time, fallbackModel string, options ...imagesResponseOptions) (sdk.ForwardOutcome, error) {
-	return handleImagesResponseWithLogger(nil, resp, start, fallbackModel, options...)
-}
-
 func (g *OpenAIGateway) handleImagesResponse(resp *http.Response, start time.Time, fallbackModel string, options ...imagesResponseOptions) (sdk.ForwardOutcome, error) {
-	return handleImagesResponseWithLogger(g.logger, resp, start, fallbackModel, options...)
-}
-
-func handleImagesResponseWithLogger(logger *slog.Logger, resp *http.Response, start time.Time, fallbackModel string, options ...imagesResponseOptions) (sdk.ForwardOutcome, error) {
+	logger := g.logger
 	body, err := readResponseBody(resp)
 	if err != nil {
 		reason := fmt.Sprintf("读取 Images 响应失败: %v", err)

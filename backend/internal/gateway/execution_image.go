@@ -91,7 +91,7 @@ func (m *imageMeter) encode(ctx context.Context, req execution.Request, fields m
 			return nil, "", errors.New("inline image data required")
 		}
 	}
-	data, mime, _, err := buildAPIKeyImagesEditMultipartBodyWithRequest(data, contentType, ctx)
+	data, mime, err := buildAPIKeyImagesEditMultipartBody(data, contentType, ctx)
 	if err != nil {
 		return nil, "", errors.New("invalid inline edit image")
 	}

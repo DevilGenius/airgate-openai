@@ -206,6 +206,10 @@ func TestApplyWebReverseSizeHint(t *testing.T) {
 	}
 }
 
+func handleImagesResponse(resp *http.Response, start time.Time, fallbackModel string, options ...imagesResponseOptions) (sdk.ForwardOutcome, error) {
+	return new(OpenAIGateway).handleImagesResponse(resp, start, fallbackModel, options...)
+}
+
 // TestHandleImagesResponse_TokenAttribution 覆盖官方响应格式：
 //   - usage.input_tokens / output_tokens 落入 Outcome.Usage
 //   - cached tokens 从 input 中扣减，避免重复计费
@@ -1338,8 +1342,8 @@ func TestBuildImagesToolCreateMsg(t *testing.T) {
 		t.Errorf("n = %d, want 1", n)
 	}
 	// "a shiba" = 7 runes → (7+2)/3 = 3 tokens
-	if inputTokens != 3 {
-		t.Errorf("inputTokens = %d, want 3", inputTokens)
+	if inputTokens.Total() != 3 {
+		t.Errorf("inputTokens = %d, want 3", inputTokens.Total())
 	}
 
 	if gjson.GetBytes(msg, "type").String() != "response.create" {
@@ -1512,8 +1516,8 @@ func TestBuildImagesToolCreateMsg_Edit_JSON(t *testing.T) {
 	// text prompt "make it cyberpunk" = 17 runes → 6；2×2 reference image + region annotation
 	// 都按 gpt-image-2 high fidelity 计算，单张 4609。
 	wantImageTokens := 4609 * 2
-	if inputTokens != 6+wantImageTokens {
-		t.Errorf("inputTokens = %d, want %d", inputTokens, 6+wantImageTokens)
+	if inputTokens.Total() != 6+wantImageTokens {
+		t.Errorf("inputTokens = %d, want %d", inputTokens.Total(), 6+wantImageTokens)
 	}
 	content := gjson.GetBytes(msg, "input.0.content")
 	if !content.IsArray() || len(content.Array()) != 3 {
@@ -2370,48 +2374,6 @@ func TestBuildImagesRESTResponse_ChainedCostParity(t *testing.T) {
 
 	if innerCost != outerCost {
 		t.Errorf("cost mismatch: inner=%.6f outer=%.6f", innerCost, outerCost)
-	}
-}
-
-// TestLookupImageGenOutputTokens 按 OpenAI 官方表验证 size×quality→token 估算。
-func TestLookupImageGenOutputTokens(t *testing.T) {
-	cases := []struct {
-		size    string
-		quality string
-		want    int
-	}{
-		{"1024x1024", "low", 272},
-		{"1024x1024", "medium", 1056},
-		{"1024x1024", "high", 4160},
-		{"1024x1536", "low", 408},
-		{"1536x1024", "high", 6240},
-		// quality="auto" → medium
-		{"1024x1024", "auto", 1056},
-		{"1024x1024", "", 1056},
-		// 未知 size 保底 1024×1024 medium
-		{"9999x9999", "high", 1056},
-		{"1024x1024", "unknown", 1056}, // unknown quality → medium
-		// 大小写归一
-		{"1024X1024", "HIGH", 4160},
-	}
-	for _, tc := range cases {
-		if got := lookupImageGenOutputTokens(tc.size, tc.quality); got != tc.want {
-			t.Errorf("lookup(%q,%q) = %d, want %d", tc.size, tc.quality, got, tc.want)
-		}
-	}
-}
-
-// TestEstimateImageGenOutputTokens 多张图总 token 数 = 每张相加。
-func TestEstimateImageGenOutputTokens(t *testing.T) {
-	calls := []ImageGenCall{
-		{Size: "1024x1024", Quality: "low"},  // 272
-		{Size: "1024x1536", Quality: "high"}, // 6240
-		{Size: "1024x1024", Quality: ""},     // auto → medium → 1056
-	}
-	got := estimateImageGenOutputTokens(calls)
-	want := 272 + 6240 + 1056
-	if got != want {
-		t.Errorf("estimateImageGenOutputTokens = %d, want %d", got, want)
 	}
 }
 
