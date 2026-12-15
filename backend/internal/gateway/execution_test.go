@@ -16,7 +16,15 @@ import (
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
-type nativeExecutionSink struct{ strings.Builder }
+type nativeExecutionSink struct {
+	checkpoints []execution.Snapshot
+	strings.Builder
+}
+
+func (s *nativeExecutionSink) Checkpoint(_ context.Context, snapshot execution.Snapshot) error {
+	s.checkpoints = append(s.checkpoints, snapshot.Clone())
+	return nil
+}
 
 func (s *nativeExecutionSink) Emit(_ context.Context, output protocol.Output) error {
 	_, err := s.Write(output.Native.Data)

@@ -319,6 +319,7 @@ func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink 
 		if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 			result.Timing.Observe(start, isResponseOutputEvent(event.Type, data))
 		}
+		previous := result.Usage
 		if turn.image == nil {
 			if event.Response != nil || event.Tier != "" || len(event.Usage) > 0 {
 				if err := meter.updateUsage(&result, event.usageEnvelope, "responses"); err != nil {
@@ -346,10 +347,20 @@ func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink 
 				responseID = id
 			}
 		}
+		if turn.image == nil && !terminal && result.Usage != nil && (result.Usage != previous || event.Type == "response.output_item.done") {
+			if err := sink.Checkpoint(ctx, result.Snapshot(false)); err != nil {
+				return result, err
+			}
+		}
 		if stream && turn.image == nil {
 			frame, err = document.completed.streamFrame(event.Type, data, frame)
 			if err != nil {
 				return result, err
+			}
+			if terminal {
+				if err := sink.Checkpoint(ctx, result.Snapshot(true)); err != nil {
+					return result, err
+				}
 			}
 			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
 				return result, err
@@ -365,6 +376,9 @@ func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink 
 					return result, err
 				}
 				return turn.image.deliver(ctx, sink, result, body, stream)
+			}
+			if err := sink.Checkpoint(ctx, result.Snapshot(true)); err != nil {
+				return result, err
 			}
 			if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: body}}); err != nil {
 				return result, err

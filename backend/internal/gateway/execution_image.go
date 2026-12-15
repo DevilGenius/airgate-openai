@@ -155,6 +155,9 @@ func (m imageMeter) deliver(ctx context.Context, sink execution.Sink, result exe
 	if len(body) > generation.MaxMediaBody {
 		return result, errResponseTooLarge
 	}
+	if err := sink.Checkpoint(ctx, result.Snapshot(true)); err != nil {
+		return result, err
+	}
 	if !stream {
 		return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: body}})
 	}

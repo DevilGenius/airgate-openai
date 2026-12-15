@@ -1,20 +1,84 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
 	"encoding/json/v2"
 	"image"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/DevilGenius/airgate-sdk/metering"
+	"github.com/DevilGenius/airgate-sdk/protocol"
+	pb "github.com/DevilGenius/airgate-sdk/protocol/proto"
+	sdkgrpc "github.com/DevilGenius/airgate-sdk/runtimego/grpc"
 )
+
+type imageCompletionCancelSink struct {
+	cancel    context.CancelFunc
+	completed bool
+	metered   bool
+}
+
+func (s *imageCompletionCancelSink) Checkpoint(_ context.Context, snapshot execution.Snapshot) error {
+	s.metered = snapshot.Completed && snapshot.Usage != nil && snapshot.Usage.Complete
+	return nil
+}
+
+func (s *imageCompletionCancelSink) Emit(_ context.Context, out protocol.Output) error {
+	if bytes.Contains(out.Native.Data, []byte("image_generation.completed")) {
+		s.completed = s.metered
+		s.cancel()
+	}
+	return nil
+}
+
+func TestImageResponseAcrossGRPCSurvivesCompletionCancel(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"size":"1024x1024","data":[{"b64_json":"YQ=="}]}`)
+	}))
+	defer upstream.Close()
+	listener := bufconn.Listen(1 << 20)
+	defer func() { _ = listener.Close() }()
+	server := grpc.NewServer()
+	pb.RegisterExecutionServiceServer(server, &sdkgrpc.ExecutionServer{Executor: new(OpenAIGateway)})
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+	conn, err := grpc.NewClient("passthrough:///image", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return listener.DialContext(ctx)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sink := &imageCompletionCancelSink{cancel: cancel}
+	req := nativeExecutionRequest(upstream.URL)
+	req.Interface, req.Model = imageGenerate, "gpt-image-2"
+	req.Input.Native.Body = []byte(`{"prompt":"hello","stream":true}`)
+	result, err := sdkgrpc.NewExecutionClient(conn).Execute(ctx, req, sink)
+	if !sink.completed || status.Code(err) != codes.Canceled {
+		t.Fatalf("expected cancellation on image completion: result=%+v err=%v", result, err)
+	}
+	if result.Status != execution.Completed || result.Evidence != execution.Executed || result.Usage == nil || !result.Usage.Complete || len(result.Usage.Items) != 1 || result.Usage.Items[0].Dimensions[metering.OutputImages] != "1" {
+		t.Fatalf("image completion lost usage: result=%+v usage=%+v", result, result.Usage)
+	}
+}
 
 func TestImageExecutorCountsDeliveredOutputsNotRequestedCount(t *testing.T) {
 	calls := 0

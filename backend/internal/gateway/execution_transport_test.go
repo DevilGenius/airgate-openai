@@ -49,6 +49,9 @@ func TestExecuteChatStreamUsageVisibility(t *testing.T) {
 			if dims["input"] != "8" || dims["cache_read"] != "2" || dims["output"] != "5" {
 				t.Fatal(dims)
 			}
+			if len(sink.checkpoints) != 3 || sink.checkpoints[0].Completed || sink.checkpoints[1].Completed || !sink.checkpoints[2].Completed || sink.checkpoints[1].Usage.Items[0].Dimensions["output"] != "5" {
+				t.Fatal("usage-only frame lost or completion published early", sink.checkpoints)
+			}
 			want := mixed + usageOnly + done
 			if !tc.visible {
 				want = metadata + `data: {"choices":[{"delta":{"content":"ok"}}]}` + "\n\n" + done

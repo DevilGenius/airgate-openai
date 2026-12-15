@@ -304,6 +304,9 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
 			result.Timing.FirstTokenMs = result.Timing.FirstEventMs
 		}
+		if err := sink.Checkpoint(ctx, result.Snapshot(true)); err != nil {
+			return result, err
+		}
 		return result, sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: data}})
 	}
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
@@ -345,6 +348,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			if err := json.Unmarshal(payload, &event); err != nil {
 				return result, err
 			}
+			previous := result.Usage
 			if err := meter.updateUsage(&result, event.usageEnvelope, req.Protocol); err != nil {
 				return result, err
 			}
@@ -354,6 +358,16 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			if event.failed() {
 				cacheNativeSafetyRejection(ctx, payload)
 				return nativeEventFailure(result, payload, emitted)
+			}
+			if req.Protocol == "responses" {
+				terminal = event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
+			}
+			// Some Chat usage-only frames are hidden from the consumer. Publish
+			// their cumulative counters before filtering, not only on [DONE].
+			if !terminal && result.Usage != nil && (result.Usage != previous || event.Type == "response.output_item.done") {
+				if err := sink.Checkpoint(ctx, result.Snapshot(false)); err != nil {
+					return result, err
+				}
 			}
 			// Meter the original event before hiding usage requested only by this hop.
 			if hideChatUsage && event.hasUsage() {
@@ -372,11 +386,15 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 				if event.Type != "" && event.Type != "ping" && result.Timing.FirstTokenMs == 0 {
 					result.Timing.Observe(start, isResponseOutputEvent(event.Type, payload))
 				}
-				terminal = event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
 				frame, err = completed.streamFrame(event.Type, payload, frame)
 				if err != nil {
 					return result, err
 				}
+			}
+		}
+		if terminal {
+			if err := sink.Checkpoint(ctx, result.Snapshot(true)); err != nil {
+				return result, err
 			}
 		}
 		if err := sink.Emit(ctx, protocol.Output{Native: &protocol.RawChunk{Data: frame}}); err != nil {
