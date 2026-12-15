@@ -47,7 +47,7 @@ func BuildPluginInfo() sdk.PluginInfo {
 				Label:       "流式响应累计上限（MiB）",
 				Type:        "int",
 				Default:     "384",
-				Description: "每次响应的接收和发送流量分别计量，包含图片预览和重复快照。范围 112–4096，未设置或无效时使用 384；最终正文上限仍为 96 MiB。",
+				Description: "每次响应的接收和发送流量分别计量，包含图片预览和重复快照。范围 112–4096，未设置或无效时使用 384；单个事件和非流式正文上限为 112 MiB。",
 			},
 			{
 				Key:   accountPoolAdjustmentPlansConfigKey,

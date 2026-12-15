@@ -113,7 +113,7 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 	if !image && (req.Operation != "generate" || req.Transport != "http" || req.Protocol != "responses" && (oauth || req.Protocol != "chat")) {
 		return executionFailure(execution.NotSent, execution.Unsupported, "unsupported execution interface"), nil
 	}
-	if len(req.Input.Native.Body) > generation.MaxMediaBody {
+	if len(req.Input.Native.Body) > protocol.MaxPayloadBytes {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "request exceeds limit"), nil
 	}
 	ctx, cancel := context.WithDeadline(ctx, req.Deadline)
@@ -127,9 +127,6 @@ func (g *OpenAIGateway) Execute(ctx context.Context, req execution.Request, sink
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "request must be a JSON object"), nil
 	}
 	if !image {
-		if len(req.Input.Native.Body) > 16<<20 && !nativeMediaInput(body) {
-			return executionFailure(execution.NotSent, execution.InvalidRequest, "request exceeds limit"), nil
-		}
 		if err := validateNativeTokenRequest(body); err != nil {
 			return executionFailure(execution.NotSent, execution.Unsupported, err.Error()), nil
 		}
@@ -193,7 +190,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			return executionFailure(execution.NotSent, execution.InvalidRequest, "invalid stream options"), nil
 		}
 	}
-	if len(encoded) > generation.MaxMediaBody {
+	if len(encoded) > protocol.MaxPayloadBytes {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, "encoded request exceeds limit"), nil
 	}
 	base := strings.TrimRight(req.Account.Credentials["base_url"], "/")
@@ -312,12 +309,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		return result, errors.New("upstream did not return SSE")
 	}
-	var reader *generation.SSEReader
-	if req.Protocol == "responses" {
-		reader = generation.NewMediaSSEReader(response.Body)
-	} else {
-		reader = generation.NewSSEReader(response.Body)
-	}
+	reader := generation.NewSSEReader(response.Body)
 	budget := streamResponseBudget{limit: responseLimitFor(ctx)}
 	var meter apiMeter
 	var completed responsesOutputAccumulator
@@ -418,56 +410,4 @@ func validateNativeTokenRequest(body map[string]jsontext.Value) error {
 		delete(body, "background")
 	}
 	return nil
-}
-
-var nativeMediaTypes = []string{"image_url", "input_image", "input_audio", "input_file", "file", "video", "input_video", "video_url"}
-
-func nativeMediaInput(fields map[string]jsontext.Value) bool {
-	for _, key := range []string{"input", "messages"} {
-		raw := fields[key]
-		if mayContainMedia(raw) && nativeHasMedia(gjson.Parse(readOnlyBytesString(raw))) {
-			return true
-		}
-	}
-	return false
-}
-
-// The enclosing object was already validated by json.Unmarshal. Avoid building
-// a second tree for text-only histories. Escaped names require a decoded check.
-func mayContainMedia(raw jsontext.Value) bool {
-	if len(raw) == 0 || raw[0] == '"' {
-		return false
-	}
-	if bytes.Contains(raw, []byte(`\u`)) {
-		return true
-	}
-	for _, kind := range nativeMediaTypes {
-		if bytes.Contains(raw, []byte(kind)) {
-			return true
-		}
-	}
-	return false
-}
-
-// Inspect the already-validated JSON in place. In particular, do not decode a
-// second copy of large base64 strings just to authorize the media size limit.
-func nativeHasMedia(value gjson.Result) bool {
-	if !value.IsObject() && !value.IsArray() {
-		return false
-	}
-	found := false
-	value.ForEach(func(key, item gjson.Result) bool {
-		if key.Type == gjson.Number { // array index
-			found = nativeHasMedia(item)
-			return !found
-		}
-		switch key.String() {
-		case "type":
-			found = slices.Contains(nativeMediaTypes, item.String())
-		case "content", "input", "output":
-			found = nativeHasMedia(item)
-		}
-		return !found
-	})
-	return found
 }

@@ -46,8 +46,10 @@ func TestResponseBodyLimitIncludesDecodedGzip(t *testing.T) {
 }
 
 func TestSSEAggregateAndControlBudgets(t *testing.T) {
-	delta := `data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("a", 8192) + `"}` + "\n\n"
-	result := ParseSSEStream(io.LimitReader(&repeatedEventReader{event: []byte(delta)}, 100<<20), nil)
+	const deltaBytes = 8192
+	delta := `data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("a", deltaBytes) + `"}` + "\n\n"
+	wireBytes := int64(sdk.MaxBufferedResponseBytes/deltaBytes+1) * int64(len(delta))
+	result := ParseSSEStream(io.LimitReader(&repeatedEventReader{event: []byte(delta)}, wireBytes), nil)
 	if !errors.Is(result.Err, errResponseTooLarge) || len(result.Text) > sdk.MaxBufferedResponseBytes {
 		t.Fatal("cumulative text escaped budget")
 	}

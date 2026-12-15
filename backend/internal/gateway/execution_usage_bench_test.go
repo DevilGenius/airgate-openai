@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"strings"
 	"testing"
 	"time"
@@ -19,33 +18,6 @@ func BenchmarkNativeTextValidation(b *testing.B) {
 	for b.Loop() {
 		if err := prepareNativeResponses(fields, nil, openAISessionResolution{}, false); err != nil {
 			b.Fatal(err)
-		}
-	}
-}
-
-func TestNativeMediaDetection(t *testing.T) {
-	for _, tc := range []struct {
-		input string
-		media bool
-	}{
-		{`"input_image"`, false},
-		{`[{"content":[{"type":"input_text","text":"input_audio"}]}]`, false},
-		{`[{"arguments":{"type":"input_image"}}]`, false},
-		{`[{"content":[{"type":"input_image"}]}]`, true},
-		{`[{"cont\u0065nt":[{"ty\u0070e":"input_\u0061udio"}]}]`, true},
-		{`[{"output":[{"type":"input_file"}]}]`, true},
-		{`[{"input":{"type":"video"}}]`, true},
-		{`[{"type":"image_url"}]`, true},
-	} {
-		var fields map[string]jsontext.Value
-		if err := json.Unmarshal([]byte(`{"input":`+tc.input+`}`), &fields); err != nil {
-			t.Fatal(err)
-		}
-		if nativeMediaInput(fields) != tc.media {
-			t.Fatalf("wrong classification for %s", tc.input)
-		}
-		if err := validateNativeTokenRequest(fields); err != nil {
-			t.Fatal(err)
 		}
 	}
 }

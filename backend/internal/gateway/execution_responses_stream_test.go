@@ -100,7 +100,7 @@ func TestOAuthRejectedAnchorDoesNotReplayOrEraseNewerTurn(t *testing.T) {
 	}
 }
 
-func TestExecuteLargeInlineImageAndOrdinaryLimit(t *testing.T) {
+func TestExecuteLargeTextAndInlineImageShareBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large payload")
 	}
@@ -119,18 +119,17 @@ func TestExecuteLargeInlineImageAndOrdinaryLimit(t *testing.T) {
 	data := bytes.Repeat([]byte("A"), 16<<20)
 	for _, tc := range []struct {
 		prefix, suffix string
-		allowed        bool
 	}{
-		{`{"input":"`, `"}`, false},
-		{`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`, `"}]}]}`, true},
+		{`{"input":"`, `"}`},
+		{`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`, `"}]}]}`},
 	} {
 		req.Input.Native.Body = append(append([]byte(tc.prefix), data...), tc.suffix...)
 		result, err := new(OpenAIGateway).Execute(t.Context(), req, new(nativeExecutionSink))
-		if err != nil || (result.Status == execution.Completed) != tc.allowed || !tc.allowed && result.Evidence != execution.NotSent {
+		if err != nil || result.Status != execution.Completed {
 			t.Fatal(result, err)
 		}
 	}
-	if calls != 1 {
+	if calls != 2 {
 		t.Fatal(calls)
 	}
 }

@@ -17,7 +17,7 @@ import (
 var errResponseTooLarge = errors.New("上游响应超过大小限制")
 
 const (
-	maxResponseEventBytes        = sdk.MaxResponseMessageBytes
+	maxResponseEventBytes        = sdk.MaxBufferedResponseBytes
 	defaultStreamResponseBytes   = 384 << 20
 	maxPendingControlBytes       = 1 << 20
 	streamResponseLimitConfigKey = "stream_response_limit_mib"

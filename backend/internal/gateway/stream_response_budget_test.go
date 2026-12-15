@@ -75,21 +75,21 @@ func TestRetainedOutputBudgetIsSharedAcrossKinds(t *testing.T) {
 	result := WSResult{}
 	var text, reasoning strings.Builder
 	delta := strings.Repeat("x", 1<<20)
-	for range 48 {
+	for range sdk.MaxBufferedResponseBytes / (2 * len(delta)) {
 		if !result.appendText(&text, delta) || !result.appendText(&reasoning, delta) {
 			t.Fatal(result.Err)
 		}
 	}
 	if result.appendText(&text, "x") || !errors.Is(result.Err, errResponseTooLarge) {
-		t.Fatal("combined retained output larger than 96 MiB was accepted")
+		t.Fatal("combined retained output exceeded the shared budget")
 	}
-	if text.Len()+reasoning.Len() != 96<<20 {
+	if text.Len()+reasoning.Len() != sdk.MaxBufferedResponseBytes {
 		t.Fatal("oversized delta was retained before checking the limit")
 	}
 }
 
 func TestRestoredOutputMustFitFinalBody(t *testing.T) {
-	payload := strings.Repeat("A", 48<<20)
+	payload := strings.Repeat("A", sdk.MaxBufferedResponseBytes/2)
 	accumulator := responsesOutputAccumulator{}
 	accumulator.apply("response.output_item.done", []byte(`{"item":{"id":"first","type":"image_generation_call","result":"`+payload+`"}}`))
 	if accumulator.err != nil {
@@ -101,7 +101,7 @@ func TestRestoredOutputMustFitFinalBody(t *testing.T) {
 	}
 	accumulator.apply("response.completed", terminal)
 	if !errors.Is(accumulator.err, errResponseTooLarge) {
-		t.Fatal("restoring a missing image let the final body exceed 96 MiB")
+		t.Fatal("restored image exceeded the final body budget")
 	}
 }
 
@@ -158,7 +158,7 @@ func TestStreamTrafficAndWriterBudgets(t *testing.T) {
 		t.Fatal("outgoing traffic escaped its independent budget")
 	}
 	buffered := &limitedResponseWriter{ResponseWriter: discardResponseWriter{}}
-	for range 96 {
+	for range sdk.MaxBufferedResponseBytes / len(block) {
 		if _, err := buffered.Write(block); err != nil {
 			t.Fatal(err)
 		}
