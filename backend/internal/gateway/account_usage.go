@@ -3,6 +3,8 @@ package gateway
 import (
 	"strings"
 	"time"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
 )
 
 // tokenRefreshInfo 是 OpenAI 插件私有的令牌及订阅元数据刷新结果。
@@ -44,7 +46,7 @@ type accountUsageInfo struct {
 // Keep it out of the snapshot cache: a cached read must not restart cooldown.
 type usageProbeResult struct {
 	snapshot    *CodexUsageSnapshot
-	problem     string
+	failure     *execution.MaintenanceFailure
 	rateLimited bool
 	retryAfter  time.Duration
 }
@@ -65,8 +67,8 @@ func (r usageProbeResult) info(now time.Time) accountUsageInfo {
 }
 
 type accountUsageError struct {
-	ID      int64  `json:"id"`
-	Message string `json:"message"`
+	ID      int64                         `json:"id"`
+	Failure *execution.MaintenanceFailure `json:"failure,omitzero"`
 }
 
 type accountUsageAccountsResponse struct {

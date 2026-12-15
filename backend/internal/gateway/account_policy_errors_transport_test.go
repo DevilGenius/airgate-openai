@@ -156,14 +156,6 @@ func TestCodexUsageSSEAndProbeHelpers(t *testing.T) {
 		t.Fatalf("SSE usage snapshot = %#v", snapshot)
 	}
 
-	StoreProbeError(12345, "HTTP 401")
-	if got := GetProbeError(12345); got != "HTTP 401" {
-		t.Fatalf("probe error = %q", got)
-	}
-	if got := GetProbeError(12345); got != "" {
-		t.Fatalf("probe error should be consumed, got %q", got)
-	}
-
 	for _, headers := range []http.Header{
 		{"User-Agent": []string{"codex-cli/1.0"}},
 		{"Originator": []string{"codex_cli_rs"}},

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DevilGenius/airgate-sdk/devkit/modelprobe"
+	"github.com/DevilGenius/airgate-sdk/execution"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 
 	"github.com/DevilGenius/airgate-openai/backend/internal/model"
@@ -386,8 +387,10 @@ func (g *OpenAIGateway) RefreshToken(ctx context.Context, credentials map[string
 		if sessionToken != "" {
 			if info, err := g.tokenRefreshViaSession(ctx, sessionToken, credentials, proxyURL); err == nil {
 				return info, nil
+			} else if failure := execution.MaintenanceFromError(err); failure.Failure.Class == execution.Transient || failure.Failure.Class == execution.RateLimited {
+				return nil, failure
 			} else if access := credentials["access_token"]; access != "" {
-				return g.tokenRefreshFromAccessToken(ctx, access, credentials, "session_refresh_failed: "+err.Error())
+				return g.tokenRefreshFromAccessToken(ctx, access, credentials, "session_refresh_failed")
 			} else {
 				return nil, fmt.Errorf("%ssession_token 刷新失败且无 access_token 可用 (原因: %s)", ReauthRequiredPrefix, err.Error())
 			}
@@ -402,6 +405,10 @@ func (g *OpenAIGateway) RefreshToken(ctx context.Context, credentials map[string
 	clientID := credentials["client_id"]
 	tokens, err := g.refreshTokens(ctx, refreshToken, proxyURL, clientID)
 	if err != nil {
+		failure := execution.MaintenanceFromError(err)
+		if failure.Failure.Class == execution.Transient || failure.Failure.Class == execution.RateLimited {
+			return nil, failure
+		}
 		// refresh_token 失效，按优先级依次降级：
 		//   1. session_token 还在 → 走 chatgpt.com session 端点
 		//   2. access_token 还在 → 不验签解析 JWT claims（数据可能陈旧）
@@ -416,7 +423,7 @@ func (g *OpenAIGateway) RefreshToken(ctx context.Context, credentials map[string
 			}
 		}
 		if access := credentials["access_token"]; access != "" {
-			return g.tokenRefreshFromAccessToken(ctx, access, credentials, "refresh_token_invalid: "+err.Error())
+			return g.tokenRefreshFromAccessToken(ctx, access, credentials, "refresh_token_invalid")
 		}
 		return nil, fmt.Errorf("%srefresh_token 已失效，请重新授权 OAuth (原因: %s)", ReauthRequiredPrefix, err.Error())
 	}
@@ -686,13 +693,13 @@ func (g *OpenAIGateway) HandleRequest(ctx context.Context, method, path, _ strin
 			if errors.Is(err, sdk.ErrNotSupported) {
 				return http.StatusNotFound, nil, jsonError("token refresh unsupported"), nil
 			}
+			failure := execution.MaintenanceFromError(err)
 			if strings.HasPrefix(err.Error(), ReauthRequiredPrefix) {
-				return http.StatusUnauthorized, nil, jsonMarshal(map[string]string{
-					"error_code":    "reauth_required",
-					"error_message": strings.TrimPrefix(err.Error(), ReauthRequiredPrefix),
-				}), nil
+				failure.Failure.Class = execution.RefreshRequired
+				failure.Reason = ""
+				return failure.Response(http.StatusUnauthorized)
 			}
-			return http.StatusInternalServerError, nil, jsonError(err.Error()), nil
+			return failure.Response(http.StatusInternalServerError)
 		}
 		if result == nil {
 			return http.StatusNotFound, nil, jsonError("token refresh unsupported"), nil

@@ -319,7 +319,7 @@ func (g *OpenAIGateway) refreshViaSession(ctx context.Context, sessionToken, pro
 		return nil, fmt.Errorf("读取 session 响应失败: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("session 端点返回 %d: %s", resp.StatusCode, truncate(string(body), 200))
+		return nil, execution.OAuthRefreshError(resp.StatusCode, body, fmt.Errorf("session 端点返回 %d", resp.StatusCode))
 	}
 
 	var sess sessionResponse
@@ -856,7 +856,10 @@ func (g *OpenAIGateway) refreshTokens(ctx context.Context, refreshToken, proxyUR
 
 	var tokens tokenResponse
 	if err := json.Unmarshal(body, &tokens); err != nil {
-		return nil, fmt.Errorf("解析 token 响应失败: %w", err)
+		if resp.StatusCode >= 400 {
+			return nil, execution.MaintenanceHTTP(resp.StatusCode, resp.Header, nil)
+		}
+		return nil, execution.MaintenanceLocal(execution.MaintenanceInvalidResponse)
 	}
 
 	if resp.StatusCode >= 400 {

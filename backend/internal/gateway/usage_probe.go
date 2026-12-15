@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -34,8 +32,14 @@ func (g *OpenAIGateway) handleUsageProbe(ctx context.Context, body []byte) (int,
 		return http.StatusBadRequest, nil, jsonError("invalid request body"), nil
 	}
 	result := g.probeUsage(ctx, req.ID, req.Credentials)
-	if result.problem != "" {
-		return http.StatusOK, nil, jsonError(result.problem), nil
+	if result.failure != nil {
+		if !result.rateLimited {
+			return result.failure.Response(http.StatusOK)
+		}
+		return http.StatusOK, nil, jsonMarshal(struct {
+			accountUsageInfo
+			Failure *execution.MaintenanceFailure `json:"failure"`
+		}{result.info(time.Now()), result.failure}), nil
 	}
 	return http.StatusOK, nil, jsonMarshal(result.info(time.Now())), nil
 }
@@ -48,16 +52,15 @@ func (g *OpenAIGateway) handleUsageAccounts(ctx context.Context, body []byte) (i
 	resp := accountUsageAccountsResponse{Accounts: make(map[string]accountUsageInfo, len(accounts))}
 	now := time.Now()
 	for _, a := range accounts {
-		if message := GetProbeError(a.ID); message != "" {
-			resp.Errors = append(resp.Errors, accountUsageError{ID: a.ID, Message: message})
-		}
 		result := usageProbeResult{snapshot: GetCodexUsage(a.ID)}
 		if result.snapshot == nil {
 			result = g.probeUsage(ctx, a.ID, a.Credentials)
 		}
-		if result.problem != "" {
-			resp.Errors = append(resp.Errors, accountUsageError{ID: a.ID, Message: result.problem})
-			continue
+		if result.failure != nil {
+			resp.Errors = append(resp.Errors, accountUsageError{ID: a.ID, Failure: result.failure})
+			if !result.rateLimited {
+				continue
+			}
 		}
 		info := result.info(now)
 		if info.RateLimited || len(info.Windows) > 0 || info.Credits != nil {
@@ -67,19 +70,16 @@ func (g *OpenAIGateway) handleUsageAccounts(ctx context.Context, body []byte) (i
 	return http.StatusOK, nil, jsonMarshal(resp), nil
 }
 
-// ProbeUsage retains the one-shot credential diagnostic for background reads.
+// A development probe must not inject stale credential failures into the next batch.
 func (g *OpenAIGateway) ProbeUsage(ctx context.Context, accountID int64, credentials map[string]string) *CodexUsageSnapshot {
-	result := g.probeUsage(ctx, accountID, credentials)
-	if strings.HasPrefix(result.problem, "HTTP 401:") || strings.HasPrefix(result.problem, "HTTP 403:") {
-		StoreProbeError(accountID, result.problem)
-	}
-	return result.snapshot
+	return g.probeUsage(ctx, accountID, credentials).snapshot
 }
 
 func (g *OpenAIGateway) probeUsage(ctx context.Context, id int64, credentials map[string]string) usageProbeResult {
 	account := &sdk.Account{ID: id, Credentials: credentials}
 	var result usageProbeResult
-	if isOpenAIOAuthCredentials(credentials) {
+	oauth := isOpenAIOAuthCredentials(credentials)
+	if oauth {
 		account.ProxyURL = credentials["proxy_url"]
 		result = g.probeOAuthUsage(ctx, account)
 	} else {
@@ -90,8 +90,17 @@ func (g *OpenAIGateway) probeUsage(ctx context.Context, id int64, credentials ma
 		StoreCodexUsage(id, result.snapshot)
 	} else {
 		result.snapshot = nil
-		if !result.rateLimited && result.problem == "" {
-			result.problem = "探测失败：上游未返回用量数据"
+		if !result.rateLimited && result.failure == nil {
+			result.failure = execution.MaintenanceLocal(execution.MaintenanceNoUsage)
+		}
+	}
+	if oauth && result.failure != nil {
+		m := result.failure
+		m.Model = oauthUsageProbeModel
+		if m.Failure.Class == execution.InvalidRequest || m.Failure.Class == execution.Unsupported {
+			r := execution.Result{Status: execution.Failed, Failure: &m.Failure}
+			r = applyOAuthAccessPolicy(execution.Request{Account: execution.Account{Credentials: credentials}}, r.WithUpstreamError(m.Diagnostic))
+			m.Failure = *r.Failure
 		}
 	}
 	return result
@@ -104,12 +113,12 @@ func (s *CodexUsageSnapshot) hasUsageObservation() bool {
 func (g *OpenAIGateway) probeAPIKeyUsage(ctx context.Context, account *sdk.Account) usageProbeResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildAPIKeyURL(account, "/v1/models"), nil)
 	if err != nil {
-		return usageProbeResult{problem: "探测请求构建失败"}
+		return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 	}
 	setAuthHeaders(req, account)
 	resp, err := g.buildHTTPClient(account).Do(req)
 	if err != nil {
-		return usageProbeResult{problem: "探测请求失败"}
+		return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusOK {
@@ -132,15 +141,13 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, account *sdk.Accoun
 	for recovered := false; ; {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ChatGPTSSEURL, bytes.NewReader(body))
 		if err != nil {
-			g.logger.Warn("probe_oauth_build_request_failed", sdk.LogFieldAccountID, account.ID, sdk.LogFieldError, err)
-			return usageProbeResult{problem: "探测请求构建失败"}
+			return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
 		auth, err := g.buildOpenAIAuthHeaders(ctx, account, recovered)
 		if err != nil {
-			g.logger.Warn("probe_oauth_auth_header_failed", sdk.LogFieldAccountID, account.ID, sdk.LogFieldError, err)
-			return usageProbeResult{problem: "探测凭证不可用"}
+			return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 		}
 		for key, values := range auth {
 			for _, value := range values {
@@ -153,8 +160,7 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, account *sdk.Accoun
 		applyCodexFingerprintHeaders(req.Header, ids)
 		resp, err := client.Do(req)
 		if err != nil {
-			g.logger.Warn("probe_oauth_request_failed", sdk.LogFieldAccountID, account.ID, sdk.LogFieldError, err)
-			return usageProbeResult{problem: "探测请求失败"}
+			return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 		}
 		if resp.StatusCode == http.StatusOK {
 			result := readUsageProbe(resp)
@@ -168,9 +174,6 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, account *sdk.Accoun
 			recovered = true
 			continue
 		}
-		if resp.StatusCode != http.StatusTooManyRequests {
-			g.logger.Warn("probe_oauth_non_2xx", sdk.LogFieldAccountID, account.ID, sdk.LogFieldStatus, resp.StatusCode, sdk.LogFieldReason, truncate(string(data), 200))
-		}
 		return usageProbeHTTPResponse(resp, data)
 	}
 }
@@ -178,22 +181,22 @@ func (g *OpenAIGateway) probeOAuthUsage(ctx context.Context, account *sdk.Accoun
 func usageProbeHTTPResponse(resp *http.Response, body []byte) usageProbeResult {
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
-		return limitedUsageProbe(resp.Header, body, parseCodexUsageFromHeaders(resp.Header))
-	case http.StatusUnauthorized, http.StatusForbidden:
-		// Only credential errors require workspace membership diagnostics.
-		return usageProbeResult{problem: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, body)}
+		return limitedUsageProbe(resp.StatusCode, resp.Header, body, parseCodexUsageFromHeaders(resp.Header))
 	default:
-		return usageProbeResult{problem: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		result := applyNativePolicy(execution.HTTPFailure(resp.StatusCode, resp.Header).WithUpstreamError(body))
+		return usageProbeResult{failure: execution.MaintenanceFromResult(result)}
 	}
 }
 
-func limitedUsageProbe(headers http.Header, body []byte, snapshot *CodexUsageSnapshot) usageProbeResult {
+func limitedUsageProbe(status int, headers http.Header, body []byte, snapshot *CodexUsageSnapshot) usageProbeResult {
 	node, msg := openAIProblem(body)
 	delay := max(openAIResetDelay(node), execution.HTTPFailure(http.StatusTooManyRequests, headers).Failure.RetryAfter)
 	if delay <= 0 {
 		delay = parseRetryDelay(msg)
 	}
-	return usageProbeResult{snapshot: snapshot, rateLimited: true, retryAfter: delay}
+	f := execution.Failure{Class: execution.RateLimited, Scope: execution.ScopeAccount, HTTPStatus: status, RetryAfter: delay}
+	result := execution.Result{Status: execution.Failed, Failure: &f}
+	return usageProbeResult{snapshot: snapshot, rateLimited: true, retryAfter: delay, failure: execution.MaintenanceFromResult(result.WithUpstreamError(body))}
 }
 
 // Headers and frames are provisional until this response has been classified.
@@ -206,13 +209,13 @@ func readUsageProbe(resp *http.Response) usageProbeResult {
 			return usageProbeResult{snapshot: snapshot}
 		}
 		if err != nil {
-			return usageProbeResult{problem: "用量探测响应读取失败"}
+			return usageProbeResult{failure: execution.MaintenanceFromError(err)}
 		}
 		if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
 			continue
 		}
 		if !gjson.ValidBytes(data) {
-			return usageProbeResult{problem: "用量探测响应无效"}
+			return usageProbeResult{failure: execution.MaintenanceLocal(execution.MaintenanceInvalidResponse)}
 		}
 		event := gjson.GetBytes(data, "type").String()
 		if event == "error" || event == "response.failed" || event == "response.incomplete" ||
@@ -220,9 +223,10 @@ func readUsageProbe(resp *http.Response) usageProbeResult {
 			var failure *responsesFailureError
 			if nativeDiagnosticStatus(0, data) == http.StatusTooManyRequests ||
 				errors.As(parseResponsesFailureEvent(event, data), &failure) && failure.StatusCode == http.StatusTooManyRequests {
-				return limitedUsageProbe(resp.Header, data, snapshot)
+				return limitedUsageProbe(0, resp.Header, data, snapshot)
 			}
-			return usageProbeResult{problem: "上游用量探测失败"}
+			result := applyNativePolicy(execution.Result{}.WithUpstreamError(data))
+			return usageProbeResult{failure: execution.MaintenanceFromResult(result)}
 		}
 		if next := parseCodexUsageFromSSEEvent(data); next != nil {
 			mergeCodexUsageSnapshot(next, snapshot)
