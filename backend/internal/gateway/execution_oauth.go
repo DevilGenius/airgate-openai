@@ -326,7 +326,7 @@ func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink 
 					return result, err
 				}
 			}
-			meter.observeImages(event.Type, data, &result)
+			meter.observeTools(event.Type, data, &result)
 		}
 		if event.failed() {
 			turn.invalidateRejectedAnchor(data)

@@ -45,7 +45,7 @@ func TestExecuteSparseResponsesStreamPreservesReplayAndFraming(t *testing.T) {
 			req.Input.Native.Body = []byte(`{"stream":true,"store":true,"input":[{"role":"user","content":"summarize"},{"type":"compaction_trigger"}],"tools":[{"type":"web_search"},{"type":"image_generation"}],"service_tier":"priority"}`)
 			sink := new(nativeExecutionSink)
 			result, err := new(OpenAIGateway).Execute(t.Context(), req, sink)
-			if err != nil || calls != 1 || result.Status != execution.Completed || result.Usage == nil || result.Usage.Items[0].Attributes[metering.OutputImages] != "1" {
+			if err != nil || calls != 1 || result.Status != execution.Completed || result.Usage == nil || result.Usage.Items[0].Dimensions[metering.OutputImages] != "1" || result.Usage.Items[0].Dimensions[metering.SearchRequests] != "1" {
 				t.Fatal(result, err, calls)
 			}
 			reader := generation.NewSSEReader(strings.NewReader(sink.String()))

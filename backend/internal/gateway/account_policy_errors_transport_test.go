@@ -87,52 +87,16 @@ func TestOperationPolicyHelpers(t *testing.T) {
 
 	req.Headers = http.Header{}
 	req.Body = []byte(`{"tools":[{"type":"web_search"},{"type":"image_generation","model":"gpt-image-1.5"}],"tool_choice":{"type":"image_generation"}}`)
-	if _, denied := enforceOperationPolicies(req, "/v1/responses"); denied {
-		t.Fatal("disabled responses image tool should be removed instead of denied")
-	}
-	if hasResponsesImageGenerationTool(req.Body) {
-		t.Fatalf("disabled responses image tool was not removed: %s", req.Body)
-	}
-	if got := gjson.GetBytes(req.Body, "tools.0.type").String(); got != "web_search" {
-		t.Fatalf("non-image tool was not preserved: %s", req.Body)
-	}
-	if gjson.GetBytes(req.Body, "tool_choice").Exists() {
-		t.Fatalf("image_generation tool_choice should be removed with the tool: %s", req.Body)
-	}
-	req.Body = []byte(`{"tools":[{"type":"image_generation"}]}`)
-	req.Headers.Set("X-Airgate-Operation-Responses-Image-Generation", "true")
-	if _, denied := enforceOperationPolicies(req, "/responses"); denied {
-		t.Fatal("enabled responses image tool should pass")
-	}
-	req.Headers = http.Header{}
-	if _, denied := enforceOperationPolicies(req, "/v1/chat/completions"); denied {
-		t.Fatal("disabled chat path image tool should be removed instead of denied")
-	}
-	if hasResponsesImageGenerationTool(req.Body) {
-		t.Fatalf("disabled chat path image tool was not removed: %s", req.Body)
-	}
-	req.Body = []byte(`{"tools":[{"type":"image_generation"}]}`)
-	req.Headers.Set("X-Airgate-Operation-Responses-Image-Generation", "true")
-	if _, denied := enforceOperationPolicies(req, "/v1/chat/completions"); denied {
-		t.Fatal("enabled chat path responses image tool should pass")
-	}
-	req.Body = []byte(`{"tools":[{"type":"web_search"}]}`)
-	req.Headers = http.Header{}
-	if _, denied := enforceOperationPolicies(req, "/v1/responses"); denied {
-		t.Fatal("responses without image_generation tool should pass")
+	before := string(req.Body)
+	if _, denied := enforceOperationPolicies(req, "/v1/responses"); denied || string(req.Body) != before {
+		t.Fatal("only Core applies tool policy")
 	}
 
 	if operationEnabled(nil, "images.generate") || operationEnabled(http.Header{}, "") {
 		t.Fatal("operationEnabled should reject nil headers and blank operation")
 	}
-	if got := canonicalOperationHeader("responses_image-generation"); got != "Responses-Image-Generation" {
+	if got := canonicalOperationHeader("images.generate"); got != "Images-Generate" {
 		t.Fatalf("canonicalOperationHeader = %q", got)
-	}
-	if hasResponsesImageGenerationTool(nil) || hasResponsesImageGenerationTool([]byte(`{"tools":[{"type":"IMAGE_GENERATION"}]}`)) == false {
-		t.Fatal("hasResponsesImageGenerationTool returned unexpected result")
-	}
-	if got := removeResponsesImageGenerationTool([]byte(`{"tools":[{"type":"image_generation"}],"tool_choice":"image_generation"}`)); gjson.GetBytes(got, "tools").Exists() || gjson.GetBytes(got, "tool_choice").Exists() {
-		t.Fatalf("removeResponsesImageGenerationTool should remove empty tools and image tool_choice: %s", got)
 	}
 	if normalizeForwardedPath(" /V1/Responses/?x=1 ") != "/v1/responses" {
 		t.Fatal("normalizeForwardedPath should trim, lower, strip query and slash")

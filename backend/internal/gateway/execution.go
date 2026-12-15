@@ -36,7 +36,7 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 	endpoint := func(id protocol.ID, rule execution.BaseURLRule) execution.Endpoint {
 		caps := capabilities
 		if id == "responses" {
-			caps.Features = append(slices.Clone(caps.Features), "search", "image_generation")
+			caps.Features = append(slices.Clone(caps.Features), "search", "image_generation", "file_search", "code_interpreter", "mcp")
 		}
 		return execution.Endpoint{Interface: protocol.Interface{Protocol: id, Operation: "generate", Transport: "http"}, BaseURLRule: rule, HTTPPaths: generation.HTTPPaths(id), MeterScheme: nativeTokenScheme, MeterVersion: 1, Capabilities: caps}
 	}
@@ -289,7 +289,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			return result, err
 		}
 		if req.Protocol == "responses" {
-			meter.observeImages("", data, &result)
+			meter.observeTools("", data, &result)
 		}
 		if state.failed() {
 			cacheNativeSafetyRejection(ctx, data)
@@ -345,7 +345,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 				return result, err
 			}
 			if req.Protocol == "responses" {
-				meter.observeImages(event.Type, payload, &result)
+				meter.observeTools(event.Type, payload, &result)
 			}
 			if event.failed() {
 				cacheNativeSafetyRejection(ctx, payload)

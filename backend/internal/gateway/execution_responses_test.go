@@ -116,7 +116,7 @@ func TestExecuteResponsesCompatibility(t *testing.T) {
 				t.Fatal(res, err, calls)
 			}
 			item := res.Usage.Items[0]
-			if item.Dimensions["input"] != "20" || item.Attributes[metering.InputImageTokens] != "12" || item.Attributes[metering.OutputImages] != "1" || item.Attributes["image_size"] != "1024x1024" || gjson.Get(sink.String(), "output.0.result").String() != "YQ==" {
+			if item.Dimensions["input"] != "20" || item.Attributes[metering.InputImageTokens] != "12" || item.Dimensions[metering.OutputImages] != "1" || item.Attributes["image_size"] != "1024x1024" || gjson.Get(sink.String(), "output.0.result").String() != "YQ==" {
 				t.Fatal(item, sink.String())
 			}
 		})

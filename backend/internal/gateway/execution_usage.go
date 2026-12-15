@@ -39,10 +39,11 @@ type apiTokenUsage struct {
 // One meter per response. Streaming counters are cumulative snapshots: merge
 // present fields, never sum chunks or forget a tier reported on an earlier one.
 type apiMeter struct {
-	tier      string
-	usage     apiTokenUsage
-	images    map[string]bool
-	imageSize string
+	tier       string
+	usage      apiTokenUsage
+	seenTools  map[string]bool
+	toolCounts map[string]int
+	imageSize  string
 }
 
 type usageFields struct {
@@ -67,15 +68,15 @@ type usageEnvelope struct {
 
 // Empty kind denotes a buffered Responses document. Retain only identities,
 // never image payloads; the terminal snapshot may repeat or omit done items.
-func (meter *apiMeter) observeImages(kind string, data []byte, result *execution.Result) {
+func (meter *apiMeter) observeTools(kind string, data []byte, result *execution.Result) {
 	var output gjson.Result
 	root := gjson.Parse(readOnlyBytesString(data))
 	switch kind {
 	case "response.output_item.done":
-		meter.observeImage(root.Get("item"), root.Get("output_index").Int())
+		meter.observeTool(root.Get("item"), root.Get("output_index").Int())
 	case "":
 		output = root.Get("output")
-	case "response.completed", "response.done", "response.incomplete":
+	case "response.completed", "response.done", "response.incomplete", "response.failed":
 		output = root.Get("response.output")
 	default:
 		return
@@ -83,40 +84,86 @@ func (meter *apiMeter) observeImages(kind string, data []byte, result *execution
 	if output.IsArray() {
 		var index int64
 		output.ForEach(func(_, item gjson.Result) bool {
-			meter.observeImage(item, index)
+			meter.observeTool(item, index)
 			index++
 			return true
 		})
 	}
-	if len(meter.images) == 0 || result.Usage == nil {
+	if len(meter.toolCounts) == 0 {
 		return
 	}
-	attrs := result.Usage.Items[0].Attributes
-	attrs[metering.OutputImages] = strconv.Itoa(len(meter.images))
+	if result.Usage == nil {
+		// Do not invent zero token counts when a tool precedes usage or
+		// when the final provider document has no token counters.
+		result.Usage = &metering.Measurement{Scheme: nativeTokenScheme, Version: 1, Items: []metering.Item{{Dimensions: map[string]string{}, Attributes: map[string]string{}}}}
+	}
+	meter.addTools(result.Usage)
+}
+
+func (meter *apiMeter) addTools(m *metering.Measurement) {
+	for d, n := range meter.toolCounts {
+		m.Items[0].Dimensions[d] = strconv.Itoa(n)
+	}
 	if meter.imageSize != "" {
-		attrs["image_size"] = meter.imageSize
+		m.Items[0].Attributes["image_size"] = meter.imageSize
 	}
 }
 
-func (meter *apiMeter) observeImage(item gjson.Result, index int64) {
+func (meter *apiMeter) observeTool(item gjson.Result, index int64) {
 	if status := item.Get("status").String(); status != "" && status != "completed" {
 		return
 	}
-	ok, size := collectImageGenCallSummaryFromItem(item)
-	if !ok {
+	if failure := item.Get("error"); failure.Exists() && failure.Type != gjson.Null {
 		return
 	}
-	if meter.images == nil {
-		meter.images = make(map[string]bool)
+	var dimension string
+	switch item.Get("type").String() {
+	case "image_generation_call":
+		dimension = metering.OutputImages
+	case "web_search_call":
+		dimension = metering.SearchRequests
+	case "file_search_call":
+		dimension = metering.FileSearchRequests
+	case "code_interpreter_call":
+		dimension = metering.CodeInterpreterCalls
+	case "mcp_call":
+		dimension = metering.MCPCalls
+	default:
+		return
 	}
+	if meter.seenTools == nil {
+		meter.seenTools = map[string]bool{}
+		meter.toolCounts = map[string]int{}
+	}
+	// A sparse terminal snapshot can omit an ID present on item.done (or
+	// vice versa). Only consult position as a fallback for anonymous items.
 	id := firstNonEmptyString(item.Get("id").String(), item.Get("call_id").String())
+	pos := dimension + "#" + strconv.FormatInt(index, 10)
+	key := dimension + ":" + id
 	if id == "" {
-		id = "#" + strconv.FormatInt(index, 10)
+		key = pos
 	}
-	meter.images[strings.Clone(id)] = true
-	if meter.imageSize == "" {
-		meter.imageSize = strings.Clone(normalizeImagesResponseSize(size))
+	if meter.seenTools[key] {
+		return
 	}
+	if dimension == metering.OutputImages {
+		ok, size := collectImageGenCallSummaryFromItem(item)
+		if !ok {
+			return
+		}
+		if meter.imageSize == "" {
+			meter.imageSize = strings.Clone(normalizeImagesResponseSize(size))
+		}
+	}
+	if id == "" {
+		meter.seenTools["anonymous:"+pos] = true
+	} else if meter.seenTools["anonymous:"+pos] {
+		delete(meter.seenTools, "anonymous:"+pos)
+		meter.seenTools[key] = true
+		return
+	}
+	meter.seenTools[pos], meter.seenTools[key] = true, true
+	meter.toolCounts[dimension]++
 }
 
 // Merge observations before classifying any terminal event, including failures.
@@ -221,6 +268,7 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 			m.Items[0].Attributes[name] = strconv.FormatInt(*count, 10)
 		}
 	}
+	meter.addTools(&m)
 	m.Scheme = nativeTokenScheme
 	m.Complete = m.Complete && !derived
 	return &m, nil
