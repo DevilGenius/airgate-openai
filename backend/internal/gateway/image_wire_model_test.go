@@ -26,7 +26,6 @@ func imageWireRequest(body []byte, contentType string) *providerRequest {
 	headers := http.Header{}
 	headers.Set("X-Forwarded-Path", "/v1/images/generations")
 	headers.Set("X-Forwarded-Method", http.MethodPost)
-	headers.Set("X-Airgate-Operation-Images-Generate", "true")
 	headers.Set("Content-Type", contentType)
 	return &providerRequest{
 		Account:     &sdk.Account{ID: 1, Credentials: map[string]string{"api_key": "sk-test"}},

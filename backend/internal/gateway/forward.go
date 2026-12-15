@@ -55,9 +55,6 @@ func (g *OpenAIGateway) forwardHTTP(ctx context.Context, req *providerRequest) (
 			StatusCode: http.StatusNotFound, Body: openAIErrorJSON("invalid_request_error", "route_not_found", "unsupported OpenAI route"),
 		}}, nil
 	}
-	if denied, ok := enforceOperationPolicies(req, reqPath); ok {
-		return denied, nil
-	}
 	var reqServiceTier string
 	if !strings.HasPrefix(req.Headers.Get("Content-Type"), "multipart/") {
 		req.Body = preprocessRequestBodyWithEncryptedContentState(

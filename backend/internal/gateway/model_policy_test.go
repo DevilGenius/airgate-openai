@@ -20,8 +20,11 @@ func TestDispatchOnlyDescribesOperations(t *testing.T) {
 			rule.Candidates[0].Scheduling != "${model}" || rule.Candidates[0].Wire != "${model}" {
 			t.Fatalf("gateway selected a model: %+v", rule)
 		}
-		if rule.Operation != "chat.generate" && (rule.Gate.RequiredOperation != rule.Operation || rule.Gate.Status != 403 || rule.TimeoutProfile != "image") {
-			t.Fatalf("missing image gate or timeout: %+v", rule)
+		if rule.Gate.RequiredOperation != "" {
+			t.Fatalf("endpoint requires group permission: %+v", rule)
+		}
+		if rule.Operation != "chat.generate" && rule.TimeoutProfile != "image" {
+			t.Fatalf("missing image timeout: %+v", rule)
 		}
 	}
 }

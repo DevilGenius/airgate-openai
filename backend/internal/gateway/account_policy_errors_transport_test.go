@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tidwall/gjson"
-
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
@@ -52,57 +50,6 @@ func TestAccountUsageWindowHelpers(t *testing.T) {
 	}
 	if got := usageWindowGroup("custom", "7d GPT 5", "7d"); got != "model:gpt-5" {
 		t.Fatalf("label model group = %q", got)
-	}
-}
-
-func TestOperationPolicyHelpers(t *testing.T) {
-	if _, denied := enforceOperationPolicies(nil, "/v1/images/generations"); denied {
-		t.Fatal("nil request should not be denied")
-	}
-
-	req := &providerRequest{Headers: http.Header{}, Body: []byte(`{"tools":[{"type":"image_generation"}]}`)}
-	outcome, denied := enforceOperationPolicies(req, "/v1/images/generations?x=1")
-	if !denied || outcome.Kind != sdk.OutcomeClientError || outcome.Upstream.StatusCode != http.StatusForbidden {
-		t.Fatalf("image generation denied outcome = %#v denied=%v", outcome, denied)
-	}
-	if code := gjson.GetBytes(outcome.Upstream.Body, "error.code").String(); code != "images_generate_disabled" {
-		t.Fatalf("denied code = %q", code)
-	}
-
-	req.Headers.Set("X-Airgate-Operation-Images-Generate", " TRUE ")
-	if _, denied := enforceOperationPolicies(req, "/v1/images/generations/"); denied {
-		t.Fatal("enabled image generation should pass")
-	}
-
-	req.Headers = http.Header{}
-	outcome, denied = enforceOperationPolicies(req, "/images/edits")
-	if !denied || gjson.GetBytes(outcome.Upstream.Body, "error.code").String() != "images_edit_disabled" {
-		t.Fatalf("image edit denied = %#v denied=%v", outcome, denied)
-	}
-
-	req.Headers.Set("X-Airgate-Operation-Images-Edit", "true")
-	if _, denied := enforceOperationPolicies(req, "/images/edits"); denied {
-		t.Fatal("enabled image edit should pass")
-	}
-
-	req.Headers = http.Header{}
-	req.Body = []byte(`{"tools":[{"type":"web_search"},{"type":"image_generation","model":"gpt-image-1.5"}],"tool_choice":{"type":"image_generation"}}`)
-	before := string(req.Body)
-	if _, denied := enforceOperationPolicies(req, "/v1/responses"); denied || string(req.Body) != before {
-		t.Fatal("only Core applies tool policy")
-	}
-
-	if operationEnabled(nil, "images.generate") || operationEnabled(http.Header{}, "") {
-		t.Fatal("operationEnabled should reject nil headers and blank operation")
-	}
-	if got := canonicalOperationHeader("images.generate"); got != "Images-Generate" {
-		t.Fatalf("canonicalOperationHeader = %q", got)
-	}
-	if normalizeForwardedPath(" /V1/Responses/?x=1 ") != "/v1/responses" {
-		t.Fatal("normalizeForwardedPath should trim, lower, strip query and slash")
-	}
-	if isImagesGenerationsPath("/images/generations") == false || isImagesEditsPath("/v1/images/edits") == false {
-		t.Fatal("image path helpers should recognize aliases")
 	}
 }
 
