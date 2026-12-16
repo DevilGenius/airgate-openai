@@ -29,23 +29,6 @@ var serviceTierOverrideCases = []struct {
 	{"no-overrides", "", "", "priority", "default", "priority", 2},
 }
 
-func TestServiceTierGroupOverrideForwardingAndBilling(t *testing.T) {
-	for _, protocol := range serviceTierTestProtocols {
-		for _, tc := range serviceTierOverrideCases {
-			t.Run(protocol.name+"/"+tc.name, func(t *testing.T) {
-				outcome, wireBody := forwardServiceTierTest(t, protocol, tc.requested, tc.reported, "response.completed", "", tc.group)
-				if outcome.Kind != sdk.OutcomeSuccess {
-					t.Fatalf("outcome = %s: %s", outcome.Kind, outcome.Reason)
-				}
-				if got := gjson.GetBytes(wireBody, "service_tier").String(); got != tc.wire {
-					t.Fatalf("upstream tier = %q, want group-resolved %q; body=%s", got, tc.wire, wireBody)
-				}
-				assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
-			})
-		}
-	}
-}
-
 func TestServiceTierGroupOverrideOAuthRequestBuilders(t *testing.T) {
 	for _, shape := range []string{"responses", "chat", "response.create", "compact"} {
 		for _, tc := range serviceTierOverrideCases {

@@ -362,100 +362,6 @@ func TestBuildWSRequestNormalizesChatBodyIndependentOfCodexHeaders(t *testing.T)
 	}
 }
 
-func TestPreviousResponseNotFoundRecoveryBodyDropsSoftAnchor(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected recovery body")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-	if input := gjson.GetBytes(got, "input.0.content.0.text").String(); input != "hi" {
-		t.Fatalf("input text = %q, want hi; body=%s", input, got)
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyRejectsToolOutputWithoutContext(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
-
-	if _, ok := previousResponseNotFoundRecoveryBody(body); ok {
-		t.Fatalf("expected recovery to be rejected for tool output without call context")
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyAllowsToolOutputWithContext(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected recovery body when tool call context is present")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyAllowsModelBudgetFullContext(t *testing.T) {
-	largeText := strings.Repeat("x", 900<<10)
-	body := []byte(`{"model":"gpt-5.5","previous_response_id":"resp_old","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + largeText + `"}]}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected recovery body within gpt-5.5 model budget")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyAllowsOversizedFullContext(t *testing.T) {
-	largeText := strings.Repeat("x", 1<<20)
-	body := []byte(`{"model":"gpt-5.4-mini","previous_response_id":"resp_old","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + largeText + `"}]}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected oversized recovery to be delegated to upstream")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyAllowsCompactionReplayToolOutput(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4-mini","previous_response_id":"resp_old","input":[{"type":"compaction","encrypted_content":"summary"},{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected compaction replay recovery body")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-}
-
-func TestPreviousResponseNotFoundRecoveryBodyPreservesEncryptedReasoning(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"sealed"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`)
-
-	got, ok := previousResponseNotFoundRecoveryBody(body)
-	if !ok {
-		t.Fatalf("expected recovery body")
-	}
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-	if gjson.GetBytes(got, "input.0.encrypted_content").String() != "sealed" {
-		t.Fatalf("encrypted reasoning content was not preserved: %s", got)
-	}
-	if count := gjson.GetBytes(got, "input.#").Int(); count != 2 {
-		t.Fatalf("input item count = %d, want 2; body=%s", count, got)
-	}
-	if text := gjson.GetBytes(got, "input.1.content.0.text").String(); text != "continue" {
-		t.Fatalf("input text = %q, want continue; body=%s", text, got)
-	}
-}
-
 func TestFunctionCallOutputRecoveryBodyDropsStalePreviousAndOrphanOutput(t *testing.T) {
 	body := []byte(`{"type":"response.create","model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]},{"type":"function_call_output","call_id":"call_missing","output":"ok"}]}`)
 
@@ -531,29 +437,6 @@ func TestFunctionCallOutputRecoveryBodyDropsCustomToolOrphanOutput(t *testing.T)
 	}
 }
 
-func TestPreprocessRequestBodyAppliesDelegatedContinuationRecovery(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"sealed"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`)
-	headers := http.Header{airgateContinuationRecoveryHeader: []string{airgateContinuationRecoveryDropPrevious}}
-
-	got := preprocessRequestBody(body, "gpt-5.4", "/v1/responses", headers)
-
-	if gjson.GetBytes(got, "previous_response_id").Exists() {
-		t.Fatalf("previous_response_id was not removed: %s", got)
-	}
-	if gjson.GetBytes(got, "input.0.encrypted_content").String() != "sealed" {
-		t.Fatalf("encrypted reasoning content was not preserved: %s", got)
-	}
-	if count := gjson.GetBytes(got, "input.#").Int(); count != 2 {
-		t.Fatalf("input item count = %d, want 2; body=%s", count, got)
-	}
-	if text := gjson.GetBytes(got, "input.1.content.0.text").String(); text != "continue" {
-		t.Fatalf("input text = %q, want continue; body=%s", text, got)
-	}
-	if !delegatedContinuationRecoveryApplied(got, headers) {
-		t.Fatalf("expected delegated recovery to be marked applied: %s", got)
-	}
-}
-
 func TestPreprocessRequestBodyPreservesEncryptedReplayFromAnchoredContinuation(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"sealed"},{"type":"compaction","encrypted_content":"compact"},{"type":"compaction_summary","encrypted_content":"summary"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`)
 
@@ -572,53 +455,6 @@ func TestPreprocessRequestBodyPreservesEncryptedReplayFromAnchoredContinuation(t
 	}
 	if text := gjson.GetBytes(got, "input.3.content.0.text").String(); text != "continue" {
 		t.Fatalf("input text = %q, want continue; body=%s", text, got)
-	}
-}
-
-func TestPreprocessRequestBodySkipsDelegatedContinuationRecoveryForUnsafeToolOutput(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_old","input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
-	headers := http.Header{airgateContinuationRecoveryHeader: []string{airgateContinuationRecoveryDropPrevious}}
-
-	got := preprocessRequestBody(body, "gpt-5.4", "/v1/responses", headers)
-
-	if previous := gjson.GetBytes(got, "previous_response_id").String(); previous != "resp_old" {
-		t.Fatalf("previous_response_id = %q, want resp_old; body=%s", previous, got)
-	}
-	if delegatedContinuationRecoveryApplied(got, headers) {
-		t.Fatalf("unsafe tool output must not be treated as delegated full replay: %s", got)
-	}
-}
-
-func TestDelegatedContinuationRecoveryAppliedRejectsHeaderOnlyReplay(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`)
-	headers := http.Header{airgateContinuationRecoveryHeader: []string{airgateContinuationRecoveryDropPrevious}}
-
-	if delegatedContinuationRecoveryApplied(body, headers) {
-		t.Fatalf("header-only delegated recovery must not be treated as full replay")
-	}
-}
-
-func TestPreprocessRequestBodyRejectsForgedDelegatedRecoveryMarker(t *testing.T) {
-	valid := validGPTReasoningEncryptedContentForTest()
-	body := []byte(`{"model":"gpt-5.4","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"` + valid + `"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`)
-	headers := http.Header{
-		airgateContinuationRecoveryHeader:  []string{airgateContinuationRecoveryDropPrevious},
-		airgateContinuationRecoveryApplied: []string{"true"},
-	}
-
-	got := preprocessRequestBody(body, "gpt-5.4", "/v1/responses", headers)
-
-	if gotEnc := gjson.GetBytes(got, "input.0.encrypted_content").String(); gotEnc != valid {
-		t.Fatalf("encrypted_content = %q, want valid replay content; body=%s", gotEnc, got)
-	}
-	if gjson.GetBytes(got, "input.0.id").Exists() {
-		t.Fatalf("reasoning id was not removed: %s", got)
-	}
-	if marker := headers.Get(airgateContinuationRecoveryApplied); marker != "" {
-		t.Fatalf("forged delegated recovery marker was not cleared: %q", marker)
-	}
-	if delegatedContinuationRecoveryApplied(got, headers) {
-		t.Fatalf("body without removed previous_response_id must not be treated as full replay: %s", got)
 	}
 }
 

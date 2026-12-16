@@ -30,9 +30,9 @@ func TestIsChatCompletionsOutputIncludesReasoningAliases(t *testing.T) {
 	}
 }
 
-func TestStreamDataHasOutputIncludesReasoningItem(t *testing.T) {
-	data := `{"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}`
-	if !streamDataHasOutput(data) {
+func TestIsResponseOutputEventIncludesReasoningItem(t *testing.T) {
+	data := []byte(`{"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}`)
+	if !isResponseOutputEvent("response.output_item.added", data) {
 		t.Fatal("reasoning item must be treated as stream output")
 	}
 }

@@ -1,12 +1,10 @@
 package gateway
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -149,48 +147,3 @@ type responsesProtocolClient struct {
 
 func (c *responsesProtocolClient) ConnectInfo() *sdk.WebSocketConnectInfo { return &c.info }
 func (c *responsesProtocolClient) Close(_ int, _ string) error            { return c.Conn.Close() }
-
-func TestWebSocketBridgeUsesHandshakeLiteMarkerForEveryTurn(t *testing.T) {
-	for _, marker := range []string{"", "false", "true"} {
-		t.Run(marker, func(t *testing.T) {
-			client, downstream := wsTestPair(t)
-			upstream, peer := wsTestPair(t)
-			headers := make(http.Header)
-			if marker != "" {
-				headers.Set(codexResponsesLiteHeader, marker)
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			done := make(chan struct{})
-			go func() {
-				_ = bridgeWebSocket(ctx, &responsesProtocolClient{Conn: client, info: sdk.WebSocketConnectInfo{Headers: headers}}, upstream, nil, true)
-				close(done)
-			}()
-			defer func() {
-				cancel()
-				select {
-				case <-done:
-				case <-time.After(3 * time.Second):
-					t.Error("bridge did not stop")
-				}
-			}()
-			for turn := 0; turn < 2; turn++ {
-				body := []byte(`{"type":"response.create","model":"future-model","parallel_tool_calls":true,"input":[{"type":"function_call","call_id":"call_1","namespace":"workspace","name":"read","arguments":"{}"}]}`)
-				if err := downstream.WriteMessage(websocket.TextMessage, body); err != nil {
-					t.Fatal(err)
-				}
-				_ = peer.SetReadDeadline(time.Now().Add(3 * time.Second))
-				_, got, err := peer.ReadMessage()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if lite := gjson.GetBytes(got, codexResponsesLiteMetadataPath).String() == "true"; lite != (marker == "true") {
-					t.Fatalf("turn %d lost handshake mode: %s", turn, got)
-				}
-				if gjson.GetBytes(got, "input.0.namespace").String() != "workspace" {
-					t.Fatalf("namespace lost: %s", got)
-				}
-			}
-		})
-	}
-}

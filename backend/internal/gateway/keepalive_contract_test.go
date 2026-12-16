@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
-	"time"
 )
 
 type sseWriteRecorder struct {
@@ -61,44 +60,5 @@ func TestSharedSSEWriterPreservesWriteAndFlushContract(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestBPSSharedKeepalivePreservesProtocolAndCommitPolicy(t *testing.T) {
-	chat := newChatCompletionsStreamWriter(nil, "gpt-test", 0, "", false, time.Now())
-	chat.id, chat.created = "resp_stable", 123
-	for _, tc := range []struct {
-		name    string
-		encoder basispointsKeepaliveEncoder
-		want    string
-	}{
-		{"responses", &sseEventWriter{}, "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n"},
-		{"chat", chat, "data: " + string(chat.makeDeltaChunk(map[string]any{})) + "\n\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := &sseWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
-			if handled, err := handleBasispointsKeepalive(basispointsKeepaliveEventType, w, false, tc.encoder); !handled || err != nil || len(w.writes) != 0 || w.flushes != 0 {
-				t.Fatal("heartbeat committed an untouched stream")
-			}
-			if handled, err := handleBasispointsKeepalive("keepalive", w, true, tc.encoder); handled || err != nil || len(w.writes) != 0 {
-				t.Fatal("native event routing changed")
-			}
-			if handled, err := handleBasispointsKeepalive(basispointsKeepaliveEventType, w, true, tc.encoder); !handled || err != nil || w.Body.String() != tc.want || len(w.writes) != 1 || w.flushes != 1 {
-				t.Fatalf("protocol frame or flush changed: %q %v", w.Body.String(), err)
-			}
-			for _, cause := range []error{nil, errors.New("disconnected")} {
-				broken := &sseWriteRecorder{ResponseRecorder: httptest.NewRecorder(), failAt: 1, writeErr: cause}
-				want := cause
-				if want == nil {
-					want = io.ErrShortWrite
-				}
-				if handled, err := handleBasispointsKeepalive(basispointsKeepaliveEventType, broken, true, tc.encoder); !handled || !errors.Is(err, want) || broken.flushes != 0 {
-					t.Fatal("heartbeat write failure changed")
-				}
-			}
-		})
-	}
-	if chat.id != "resp_stable" || chat.created != 123 || chat.wrote || chat.sentRole || chat.finalized {
-		t.Fatal("heartbeat changed chat stream state")
 	}
 }

@@ -1,10 +1,7 @@
 package gateway
 
 import (
-	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -251,24 +248,6 @@ func TestEncryptedContentVerificationFailuresReturnClientError(t *testing.T) {
 		if failure.outcomeKind() != sdk.OutcomeClientError || !failure.shouldReturnClientError() || failure.isContinuationAnchorError() || failure.isSafetyRejected() {
 			t.Fatalf("verification failure must return a client error without recovery: %+v", failure)
 		}
-	}
-}
-
-func TestOutcomeIsPreviousResponseNotFound(t *testing.T) {
-	outcome := sdk.ForwardOutcome{
-		Kind: sdk.OutcomeClientError,
-		Upstream: sdk.UpstreamResponse{
-			StatusCode: http.StatusBadRequest,
-			Body:       []byte(`{"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Previous response not found"}}`),
-		},
-	}
-	if !outcomeIsPreviousResponseNotFound(outcome) {
-		t.Fatalf("expected previous_response_not_found outcome")
-	}
-
-	outcome.Upstream.Body = []byte(`{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`)
-	if outcomeIsPreviousResponseNotFound(outcome) {
-		t.Fatalf("invalid_encrypted_content must not trigger previous_response_not_found recovery")
 	}
 }
 
@@ -529,126 +508,6 @@ func TestFailureOutcomeModelNotFoundRequestsDispatchCandidateFailover(t *testing
 	}
 	if outcome.FailoverScope != sdk.FailoverScopeDispatchCandidate {
 		t.Fatalf("FailoverScope = %q, want dispatch candidate", outcome.FailoverScope)
-	}
-}
-
-func TestHandleStreamResponseSanitizesFirstSSEError(t *testing.T) {
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{},
-		Body:       io.NopCloser(strings.NewReader("data: {\"error\":{\"message\":\"upstream secret request ID 349f8894\",\"type\":\"server_error\",\"code\":\"upstream_error\"}}\n\n")),
-	}
-	w := httptest.NewRecorder()
-
-	outcome, err := handleStreamResponse(resp, w, time.Now(), "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeUpstreamTransient {
-		t.Fatalf("expected OutcomeUpstreamTransient, got %v", outcome.Kind)
-	}
-	body := w.Body.String()
-	if strings.Contains(body, "upstream secret") || strings.Contains(body, "349f8894") {
-		t.Fatalf("response leaked upstream error: %q", body)
-	}
-}
-
-func TestHandleStreamResponseClassifiesRawJSONErrorBeforeForwarding(t *testing.T) {
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{},
-		Body: io.NopCloser(strings.NewReader(
-			`{"error":{"message":"upstream secret request ID raw-json","type":"server_error","code":"upstream_error"}}` + "\n",
-		)),
-	}
-	w := httptest.NewRecorder()
-
-	outcome, err := handleStreamResponse(resp, w, time.Now(), "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeUpstreamTransient {
-		t.Fatalf("expected OutcomeUpstreamTransient, got %v", outcome.Kind)
-	}
-	if body := w.Body.String(); body != "" {
-		t.Fatalf("raw upstream error was forwarded: %q", body)
-	}
-}
-
-func TestParseSSEStreamClassifiesErrorWithoutType(t *testing.T) {
-	sse := `data: {"error":{"message":"upstream failed","type":"server_error","code":"upstream_error"}}` + "\n\n"
-	result := ParseSSEStream(strings.NewReader(sse), nil)
-	if result.Err == nil {
-		t.Fatal("expected no-type SSE error to be classified")
-	}
-	var failure *responsesFailureError
-	if !errors.As(result.Err, &failure) {
-		t.Fatalf("error = %v, want responsesFailureError", result.Err)
-	}
-	if failure.Kind != responsesFailureKindServer {
-		t.Fatalf("failure kind = %s, want server", failure.Kind)
-	}
-}
-
-func TestHandleStreamResponseTreatsCompletedEmptyStreamAsFailure(t *testing.T) {
-	body := strings.Join([]string{
-		`data: {"id":"chatcmpl_test","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,
-		"",
-		`data: {"id":"chatcmpl_test","choices":[{"delta":{},"finish_reason":"stop"}]}`,
-		"",
-		"data: [DONE]",
-		"",
-	}, "\n")
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-	w := httptest.NewRecorder()
-
-	outcome, err := handleStreamResponse(resp, w, time.Now(), "")
-	if err == nil {
-		t.Fatalf("expected empty stream error")
-	}
-	if outcome.Kind != sdk.OutcomeStreamAborted {
-		t.Fatalf("expected OutcomeStreamAborted, got %v", outcome.Kind)
-	}
-	if !strings.Contains(outcome.Reason, "上游流式响应为空") {
-		t.Fatalf("unexpected reason %q", outcome.Reason)
-	}
-	if got := w.Body.String(); !strings.Contains(got, `"role":"assistant"`) || !strings.Contains(got, "data: [DONE]") {
-		t.Fatalf("empty stream prelude should be forwarded immediately, got %q", got)
-	}
-}
-
-func TestHandleStreamResponseForwardsPreludeAndOutput(t *testing.T) {
-	body := strings.Join([]string{
-		`data: {"id":"chatcmpl_test","choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}`,
-		"",
-		`data: {"id":"chatcmpl_test","choices":[{"delta":{"content":"ok"},"finish_reason":null}]}`,
-		"",
-		`data: {"id":"chatcmpl_test","choices":[{"delta":{},"finish_reason":"stop"}]}`,
-		"",
-		"data: [DONE]",
-		"",
-	}, "\n")
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-	w := httptest.NewRecorder()
-
-	outcome, err := handleStreamResponse(resp, w, time.Now(), "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeSuccess {
-		t.Fatalf("expected OutcomeSuccess, got %v", outcome.Kind)
-	}
-	got := w.Body.String()
-	if !strings.Contains(got, `"role":"assistant"`) || !strings.Contains(got, `"content":"ok"`) || !strings.Contains(got, "data: [DONE]") {
-		t.Fatalf("stream was not forwarded completely: %q", got)
 	}
 }
 

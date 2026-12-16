@@ -10,6 +10,10 @@ import (
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
+func abbreviatedEncryptedContentForTest(raw string) string {
+	return raw[:8] + "..." + raw[len(raw)-4:]
+}
+
 const promptUsagePolicyRejectionForTest = "Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
 
 func promptPolicyTestRequest(accountType, first, second, suffix string) *providerRequest {

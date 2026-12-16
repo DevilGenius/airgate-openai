@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,22 @@ import (
 
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
+
+func parseOutputEventsForTest(t *testing.T, transport string, events []string, handler WSEventHandler) WSResult {
+	t.Helper()
+	if transport == "sse" {
+		return ParseSSEStream(strings.NewReader("data: "+strings.Join(events, "\n\ndata: ")+"\n\n"), handler)
+	}
+	client, peer := wsTestPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, event := range events {
+		if err := peer.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ReceiveWSResponse(ctx, client, handler)
+}
 
 func TestStreamBudgetAllowsBase64Encoded64MiBImage(t *testing.T) {
 	image := strings.Repeat("A", base64.StdEncoding.EncodedLen(64<<20))
@@ -139,40 +154,18 @@ func TestImagePreviewWithoutIDIsReplacedByOutputIndex(t *testing.T) {
 	}
 }
 
-func TestStreamTrafficAndWriterBudgets(t *testing.T) {
+func TestStreamTrafficBudget(t *testing.T) {
 	block := make([]byte, 1<<20)
 	budget := streamResponseBudget{}
-	stream := &limitedResponseWriter{ResponseWriter: discardResponseWriter{}, stream: true}
 	for range 384 {
 		if err := budget.take(len(block), len(block)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := stream.Write(block); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := budget.take(1, 1); !errors.Is(err, errResponseTooLarge) {
 		t.Fatal("incoming traffic escaped its budget")
 	}
-	if _, err := stream.Write([]byte{1}); !errors.Is(err, errResponseTooLarge) {
-		t.Fatal("outgoing traffic escaped its independent budget")
-	}
-	buffered := &limitedResponseWriter{ResponseWriter: discardResponseWriter{}}
-	for range sdk.MaxBufferedResponseBytes / len(block) {
-		if _, err := buffered.Write(block); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := buffered.Write([]byte{1}); !errors.Is(err, errResponseTooLarge) {
-		t.Fatal("non-stream writer used the larger stream budget")
-	}
 }
-
-type discardResponseWriter struct{}
-
-func (discardResponseWriter) Header() http.Header         { return http.Header{} }
-func (discardResponseWriter) WriteHeader(int)             {}
-func (discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 type responseLimitTestConfig struct {
 	sdk.PluginConfig

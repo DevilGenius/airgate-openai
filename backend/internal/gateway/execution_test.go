@@ -16,6 +16,10 @@ import (
 	"github.com/DevilGenius/airgate-sdk/protocol"
 )
 
+const compactV2TestBody = `{"model":"gpt-5.6-sol","stream":true,"input":[{"role":"user","content":"Remember release 42"},{"type":"compaction_trigger"}]}`
+
+var consumeNativeOAuth = (nativeOAuthTurn{}).consume
+
 type nativeExecutionSink struct {
 	checkpoints []execution.Snapshot
 	strings.Builder

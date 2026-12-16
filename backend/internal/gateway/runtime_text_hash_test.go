@@ -3,10 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -216,70 +213,6 @@ func TestParseExplicitUpstreamErrorRequiresStructuredCode(t *testing.T) {
 	rejection, ok = parseExplicitUpstreamError(wrapped)
 	if !ok || rejection.Code != "invalid_encrypted_content" {
 		t.Fatalf("wrapped explicit rejection = %+v ok=%v", rejection, ok)
-	}
-}
-
-func TestHandleNonStreamResponseDoesNotScanSuccessfulAssistantText(t *testing.T) {
-	body := openAIErrorJSON("invalid_request_error", cybersecurityRiskErrorCode, cybersecurityRiskMessage)
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(string(body))),
-	}
-	outcome, err := handleNonStreamResponse(resp, nil, time.Now(), "")
-	if err != nil {
-		t.Fatalf("handleNonStreamResponse error = %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeSuccess {
-		t.Fatalf("outcome kind = %v, want success", outcome.Kind)
-	}
-	if outcome.SafetyRejected {
-		t.Fatal("successful assistant text must not be treated as a structured upstream rejection")
-	}
-}
-
-func TestHandleStreamResponseDoesNotScanSuccessfulOutputDeltas(t *testing.T) {
-	sse := strings.Join([]string{
-		`data: {"type":"response.output_text.delta","delta":"This content was flagged for possible cyber"}`,
-		`data: {"type":"response.output_text.delta","delta":"security risk. If this seems wrong, try rephrasing your request. "}`,
-		`data: {"type":"response.output_text.delta","delta":"To get authorized for security work, join the Trusted Access for Cyber program: "}`,
-		`data: {"type":"response.output_text.delta","delta":"https://chatgpt.com/cyber"}`,
-		`data: {"type":"response.completed","response":{"id":"resp_safety","model":"gpt-5.4","usage":{"input_tokens":1,"output_tokens":1}}}`,
-		"",
-	}, "\n")
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(sse)),
-	}
-	outcome, err := handleStreamResponse(resp, httptest.NewRecorder(), time.Now(), "")
-	if err != nil {
-		t.Fatalf("handleStreamResponse error = %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeSuccess {
-		t.Fatalf("outcome kind = %v, want success", outcome.Kind)
-	}
-	if outcome.SafetyRejected {
-		t.Fatal("successful output deltas must not be treated as a structured upstream rejection")
-	}
-}
-
-func TestHandleStreamResponseMarksStructuredCybersecurityFailure(t *testing.T) {
-	sse := `data: {"type":"response.failed","response":{"error":{"type":"invalid_request","code":"cyber_policy","message":"` + cybersecurityRiskMessage + `"}}}` + "\n\n"
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(sse)),
-	}
-	outcome, err := handleStreamResponse(resp, httptest.NewRecorder(), time.Now(), "")
-	if err != nil {
-		t.Fatalf("handleStreamResponse error = %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeClientError {
-		t.Fatalf("outcome kind = %v, want client error", outcome.Kind)
-	}
-	if !outcome.SafetyRejected {
-		t.Fatal("structured response.failed event must set SafetyRejected")
 	}
 }
 

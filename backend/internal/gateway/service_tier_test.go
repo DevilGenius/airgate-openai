@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json/v2"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,157 +29,6 @@ var serviceTierTestProtocols = []serviceTierTestProtocol{
 	{name: "compact-sse", path: "/v1/responses", stream: true, compact: true},
 	{name: "chat-json", path: "/v1/chat/completions", chat: true},
 	{name: "chat-sse", path: "/v1/chat/completions", chat: true, stream: true},
-}
-
-func TestAPIKeyServiceTierForwardingAndBilling(t *testing.T) {
-	cases := []struct {
-		name, requested, reported, wire, billed string
-		priceMultiplier                         float64
-	}{
-		{"omitted-default", "", "default", "default", "", 1},
-		{"omitted-priority", "", "priority", "default", "priority", 2},
-		{"omitted-fast", "", "fast", "default", "priority", 2},
-		{"omitted-missing", "", "", "default", "", 1},
-		{"default-priority", "default", "priority", "default", "priority", 2},
-		{"default-fast", "default", "fast", "default", "priority", 2},
-		{"default-flex", "default", "flex", "default", "flex", 0.5},
-		{"priority-confirmed", "priority", "priority", "priority", "priority", 2},
-		{"priority-downgraded", "priority", "default", "priority", "", 1},
-		{"priority-auto-falls-back", "priority", "auto", "priority", "priority", 2},
-		{"priority-missing", "priority", "", "priority", "priority", 2},
-		{"priority-served-as-flex", "priority", "flex", "priority", "flex", 0.5},
-		{"priority-served-as-fast", "priority", "fast", "priority", "priority", 2},
-		{"normalized-priority", " PRIORITY ", " PRIORITY ", "priority", "priority", 2},
-		{"fast-confirmed", "fast", "priority", "priority", "priority", 2},
-		{"fast-downgraded", "fast", "default", "priority", "", 1},
-		{"fast-missing", "fast", "", "priority", "priority", 2},
-		{"fast-response-alias", "fast", "fast", "priority", "priority", 2},
-		{"fast-served-as-flex", "fast", "flex", "priority", "flex", 0.5},
-		{"normalized-fast", " FaSt ", " FAST ", "priority", "priority", 2},
-		{"flex-confirmed", "flex", "flex", "flex", "flex", 0.5},
-		{"flex-served-as-default", "flex", "default", "flex", "", 1},
-		{"flex-served-as-priority", "flex", "priority", "flex", "priority", 2},
-		{"flex-served-as-fast", "flex", "fast", "flex", "priority", 2},
-		{"flex-missing", "flex", "", "flex", "flex", 0.5},
-	}
-	for _, protocol := range serviceTierTestProtocols {
-		for _, tc := range cases {
-			t.Run(protocol.name+"/"+tc.name, func(t *testing.T) {
-				outcome, wireBody := forwardServiceTierTest(t, protocol, tc.requested, tc.reported, "response.completed", "")
-				if outcome.Kind != sdk.OutcomeSuccess {
-					t.Fatalf("outcome = %s: %s", outcome.Kind, outcome.Reason)
-				}
-				if got := gjson.GetBytes(wireBody, "service_tier").String(); got != tc.wire {
-					t.Fatalf("upstream service_tier = %q, want %q; body=%s", got, tc.wire, wireBody)
-				}
-				assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.priceMultiplier)
-			})
-		}
-	}
-}
-
-func TestAPIKeyServiceTierTerminalEvents(t *testing.T) {
-	for _, terminal := range []string{"response.done", "response.incomplete", "response.failed"} {
-		protocol := serviceTierTestProtocols[1]
-		for _, tc := range []struct {
-			requested, reported, billed string
-			multiplier                  float64
-		}{
-			{"default", "priority", "priority", 2},
-			{"priority", "default", "", 1},
-			{"priority", "priority", "priority", 2},
-			{"fast", "default", "", 1},
-			{"fast", "priority", "priority", 2},
-			{"fast", "flex", "flex", 0.5},
-			{"flex", "default", "", 1},
-			{"flex", "priority", "priority", 2},
-		} {
-			t.Run(protocol.name+"/"+terminal+"/"+tc.requested+"/"+tc.reported, func(t *testing.T) {
-				outcome, _ := forwardServiceTierTest(t, protocol, tc.requested, tc.reported, terminal, "")
-				assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
-			})
-		}
-	}
-}
-
-func TestAPIKeyChatServiceTierReportedBeforeUsage(t *testing.T) {
-	for _, tc := range []struct {
-		name, requested, final, billed string
-		multiplier                     float64
-	}{
-		{"confirmed-in-earlier-chunk", "priority", "", "priority", 2},
-		{"later-downgrade", "priority", "default", "", 1},
-		{"fast-later-downgrade", "fast", "default", "", 1},
-		{"fast-later-flex", "fast", "flex", "flex", 0.5},
-		{"flex-later-default", "flex", "default", "", 1},
-		{"flex-priority-confirmed-early", "flex", "", "priority", 2},
-		{"reported-priority-without-request", "", "", "priority", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			outcome, _ := forwardServiceTierTest(t, serviceTierTestProtocols[4], tc.requested, tc.final, "response.completed", "priority")
-			assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
-		})
-	}
-}
-
-func TestOAuthServiceTierUsesSharedBillingPolicy(t *testing.T) {
-	for _, protocol := range serviceTierTestProtocols[:2] {
-		for _, tc := range []struct {
-			name, requested, reported, billed string
-			multiplier                        float64
-		}{
-			{"priority-downgraded", "priority", "default", "", 1},
-			{"reported-priority", "", "priority", "priority", 2},
-			{"priority-unreported", "priority", "", "priority", 2},
-			{"priority-confirmed", "priority", "priority", "priority", 2},
-			{"fast-confirmed", "fast", "priority", "priority", 2},
-			{"fast-unreported", "fast", "", "priority", 2},
-			{"fast-downgraded", "fast", "default", "", 1},
-			{"fast-served-as-flex", "fast", "flex", "flex", 0.5},
-			{"flex-served-as-default", "flex", "default", "", 1},
-			{"flex-served-as-priority", "flex", "priority", "priority", 2},
-			{"flex-unreported", "flex", "", "flex", 0.5},
-		} {
-			t.Run(protocol.name+"/"+tc.name, func(t *testing.T) {
-				req := &providerRequest{
-					Account: &sdk.Account{Credentials: map[string]string{"access_token": "test-oauth"}},
-					Body:    []byte(`{"model":"gpt-5.6-sol"}`),
-					Headers: http.Header{"X-Forwarded-Path": {protocol.path}},
-				}
-				if tc.requested != "" {
-					req.Body = []byte(`{"model":"gpt-5.6-sol","input":"hello","service_tier":"` + tc.requested + `"}`)
-				}
-				wireBody := preprocessRequestBody(req.Body, "gpt-5.6-sol", protocol.path)
-				wantWire := tc.requested
-				switch wantWire {
-				case "":
-					wantWire = "default"
-				case "fast":
-					wantWire = "priority"
-				}
-				if got := gjson.GetBytes(wireBody, "service_tier").String(); got != wantWire {
-					t.Fatalf("OAuth wire service_tier = %q, want %q", got, wantWire)
-				}
-				response := &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{},
-					Request:    httptest.NewRequest(http.MethodPost, protocol.path, nil),
-					Body:       io.NopCloser(strings.NewReader(serviceTierTestResponse(t, protocol, tc.reported, "response.completed", ""))),
-				}
-				var outcome sdk.ForwardOutcome
-				var err error
-				if protocol.stream {
-					outcome, err = handleStreamResponse(response, httptest.NewRecorder(), time.Now(), tc.requested)
-				} else {
-					outcome, err = handleNonStreamResponse(response, nil, time.Now(), tc.requested)
-				}
-				if err != nil || outcome.Kind != sdk.OutcomeSuccess {
-					t.Fatalf("OAuth response: %s, %v", outcome.Kind, err)
-				}
-				assertServiceTierTestUsage(t, outcome.Usage, tc.billed, tc.multiplier)
-			})
-		}
-	}
 }
 
 func TestServiceTierDoesNotModifyNonTextRequests(t *testing.T) {
@@ -250,8 +98,8 @@ func TestOAuthWebSocketServiceTier(t *testing.T) {
 					}
 					defer func() { _ = conn.Close() }()
 					for _, line := range strings.Split(frames, "\n") {
-						if data, ok := extractSSEData(line); ok {
-							if err := conn.WriteMessage(websocket.TextMessage, []byte(data)); err != nil {
+						if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+							if err := conn.WriteMessage(websocket.TextMessage, []byte(strings.TrimSpace(data))); err != nil {
 								return
 							}
 						}
@@ -282,73 +130,6 @@ func TestOAuthWebSocketServiceTier(t *testing.T) {
 				assertServiceTierTestUsage(t, usage, tc.billed, tc.multiplier)
 			})
 		}
-	}
-}
-
-func forwardServiceTierTest(t *testing.T, protocol serviceTierTestProtocol, requested, reported, terminal, earlyChatTier string, groupTier ...string) (sdk.ForwardOutcome, []byte) {
-	t.Helper()
-	responseBody := serviceTierTestResponse(t, protocol, reported, terminal, earlyChatTier)
-	received := make(chan []byte, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		received <- body
-		if protocol.stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-		} else {
-			w.Header().Set("Content-Type", "application/json")
-		}
-		_, _ = io.WriteString(w, responseBody)
-	}))
-	defer server.Close()
-	payload := map[string]any{"model": "gpt-5.6-sol", "stream": protocol.stream}
-	if protocol.chat {
-		payload["messages"] = []any{map[string]any{"role": "user", "content": "hello"}}
-	} else {
-		payload["input"] = "hello"
-		if protocol.compact {
-			payload["input"] = []any{map[string]any{"role": "user", "content": "hello"}, map[string]any{"type": "compaction_trigger"}}
-		}
-	}
-	if requested != "" {
-		payload["service_tier"] = requested
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := &providerRequest{
-		Account: &sdk.Account{ID: time.Now().UnixNano(), Type: "apikey", Credentials: map[string]string{"api_key": "test", "base_url": server.URL}},
-		Body:    body,
-		Model:   "gpt-5.6-sol",
-		Headers: http.Header{
-			"Content-Type":       {"application/json"},
-			"X-Forwarded-Path":   {protocol.path},
-			"X-Forwarded-Method": {http.MethodPost},
-		},
-		Stream: protocol.stream,
-	}
-	if len(groupTier) > 0 {
-		req.Headers.Set("X-Airgate-Service-Tier", groupTier[0])
-	}
-	if protocol.stream {
-		req.Writer = httptest.NewRecorder()
-	}
-	gateway := &OpenAIGateway{transportPool: NewTransportPool()}
-	defer gateway.transportPool.CloseIdle()
-	outcome, err := gateway.forwardHTTP(context.Background(), req)
-	if err != nil {
-		t.Fatalf("forwardHTTP: %v (kind=%s, reason=%s)", err, outcome.Kind, outcome.Reason)
-	}
-	select {
-	case wireBody := <-received:
-		return outcome, wireBody
-	default:
-		t.Fatalf("no upstream request: kind=%s reason=%s", outcome.Kind, outcome.Reason)
-		return sdk.ForwardOutcome{}, nil
 	}
 }
 

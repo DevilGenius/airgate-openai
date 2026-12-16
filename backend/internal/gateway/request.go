@@ -179,7 +179,6 @@ func preprocessRequestBodyWithEncryptedContentState(
 	if len(headers) > 0 {
 		trustedHeaders = headers[0]
 	}
-	result = applyAirgateContinuationRecovery(result, trustedHeaders)
 
 	hasEncryptedContent := isResponsesRequest && bytes.Contains(result, []byte(`"encrypted_content"`))
 

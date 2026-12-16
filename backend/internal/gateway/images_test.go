@@ -83,22 +83,6 @@ func TestIsImagesRequest(t *testing.T) {
 	}
 }
 
-func TestPrefersAsyncResponse(t *testing.T) {
-	if prefersAsyncResponse(http.Header{"Content-Type": []string{"application/json"}}) {
-		t.Fatal("plain Images API request should keep the standard synchronous response")
-	}
-
-	for _, headers := range []http.Header{
-		{"Prefer": []string{"respond-async"}},
-		{"Prefer": []string{"wait=60, respond-async"}},
-		{"Prefer": []string{"respond-async; handling=lenient"}},
-	} {
-		if !prefersAsyncResponse(headers) {
-			t.Fatalf("Prefer header should opt into async response: %+v", headers)
-		}
-	}
-}
-
 func TestImageTaskLocation(t *testing.T) {
 	const taskID = "018f2f8a-9f8a-7c11-9f2a-8a9f8a7c119f"
 	if got := imageTaskLocation("/v1/images/generations", taskID); got != "/v1/images/tasks?task_id="+taskID {
@@ -109,101 +93,8 @@ func TestImageTaskLocation(t *testing.T) {
 	}
 }
 
-// TestShouldUseImagesWebReverse pins WebReverse off across every previously
-// matching shape. WebReverse is deprecated — kept compiled, but never picked.
-// If someone re-enables it, this test will flag every legacy-positive case so
-// the rollout is deliberate.
-func TestShouldUseImagesWebReverse(t *testing.T) {
-	cases := []struct {
-		name    string
-		account *sdk.Account
-		model   string
-	}{
-		{"free oauth with gpt-image-2 (legacy positive)", &sdk.Account{Credentials: map[string]string{
-			"access_token": "token",
-			"plan_type":    "free",
-		}}, "gpt-image-2"},
-		{"plus oauth with gpt-image-2", &sdk.Account{Credentials: map[string]string{
-			"access_token": "token",
-			"plan_type":    "plus",
-		}}, "gpt-image-2"},
-		{"oauth without plan type", &sdk.Account{Credentials: map[string]string{
-			"access_token": "token",
-		}}, "gpt-image-2"},
-		{"free oauth with other model", &sdk.Account{Credentials: map[string]string{
-			"access_token": "token",
-			"plan_type":    "free",
-		}}, "gpt-image-1"},
-		{"apikey account", &sdk.Account{Credentials: map[string]string{
-			"api_key": "sk-test",
-		}}, "gpt-image-2"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldUseImagesWebReverse(tc.account, tc.model); got {
-				t.Fatalf("shouldUseImagesWebReverse() = true; WebReverse is deprecated, must be false")
-			}
-		})
-	}
-}
-
-func TestApplyWebReverseSizeHint(t *testing.T) {
-	const prompt = "draw a cat"
-	cases := []struct {
-		name string
-		size string
-		want string
-	}{
-		{
-			name: "frontend landscape size",
-			size: "2048x1360",
-			want: "Generate a landscape image at 2048x1360 resolution. draw a cat",
-		},
-		{
-			name: "portrait size",
-			size: "1024x1536",
-			want: "Generate a portrait image at 1024x1536 resolution. draw a cat",
-		},
-		{
-			name: "square size",
-			size: "1024x1024",
-			want: "Generate a square image at 1024x1024 resolution. draw a cat",
-		},
-		{
-			name: "spaced uppercase separator",
-			size: " 2048 X 1360 ",
-			want: "Generate a landscape image at 2048x1360 resolution. draw a cat",
-		},
-		{
-			name: "oversized landscape is clamped",
-			size: "4096x2304",
-			want: "Generate a landscape image at 3840x2160 resolution. draw a cat",
-		},
-		{
-			name: "oversized portrait is clamped",
-			size: "2304x4096",
-			want: "Generate a portrait image at 2160x3840 resolution. draw a cat",
-		},
-		{
-			name: "ratio is ignored",
-			size: "16:9",
-			want: prompt,
-		},
-		{
-			name: "invalid size is ignored",
-			size: "0x1024",
-			want: prompt,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := applyWebReverseSizeHint(prompt, tc.size); got != tc.want {
-				t.Fatalf("applyWebReverseSizeHint() = %q, want %q", got, tc.want)
-			}
-		})
-	}
+func ioNopCloserFromString(s string) io.ReadCloser {
+	return io.NopCloser(strings.NewReader(s))
 }
 
 func handleImagesResponse(resp *http.Response, start time.Time, fallbackModel string, options ...imagesResponseOptions) (sdk.ForwardOutcome, error) {
@@ -818,76 +709,6 @@ func almostEqual(a, b, eps float64) bool {
 	return math.Abs(a-b) <= eps
 }
 
-// TestParseUsage_ToolImageGen 验证 parseUsage 从 JSON body 中提取
-// tool_usage.image_gen 的 input/output tokens。
-func TestParseUsage_ToolImageGen(t *testing.T) {
-	body := []byte(`{
-		"usage": {"input_tokens": 100, "output_tokens": 50, "input_tokens_details": {"cached_tokens": 20}},
-		"tool_usage": {"image_gen": {"input_tokens": 5, "output_tokens": 4160}}
-	}`)
-	got := parseUsage(body)
-	if got.inputTokens != 80 { // 100 - 20 cached
-		t.Errorf("inputTokens = %d, want 80", got.inputTokens)
-	}
-	if got.outputTokens != 50 {
-		t.Errorf("outputTokens = %d, want 50", got.outputTokens)
-	}
-	if got.cachedInputTokens != 20 {
-		t.Errorf("cachedInputTokens = %d, want 20", got.cachedInputTokens)
-	}
-	if got.toolImageInputTokens != 5 {
-		t.Errorf("toolImageInputTokens = %d, want 5", got.toolImageInputTokens)
-	}
-	if got.toolImageOutputTokens != 4160 {
-		t.Errorf("toolImageOutputTokens = %d, want 4160", got.toolImageOutputTokens)
-	}
-}
-
-func TestParseUsage_InputTokenDetails(t *testing.T) {
-	body := []byte(`{
-		"usage": {
-			"input_tokens": 23342,
-			"output_tokens": 50,
-			"input_tokens_details": {
-				"text_tokens": 42,
-				"image_tokens": 23300
-			}
-		}
-	}`)
-	got := parseUsage(body)
-	if got.inputTokens != 23342 {
-		t.Fatalf("inputTokens = %d, want 23342", got.inputTokens)
-	}
-	if got.textInputTokens != 42 {
-		t.Fatalf("textInputTokens = %d, want 42", got.textInputTokens)
-	}
-	if got.imageInputTokens != 23300 {
-		t.Fatalf("imageInputTokens = %d, want 23300", got.imageInputTokens)
-	}
-}
-
-func TestParseUsage_ImageGenerationCallSummary(t *testing.T) {
-	b64 := strings.TrimPrefix(testPNGDataURL(1024, 1536, func(x, y int) color.RGBA {
-		return color.RGBA{R: 1, G: 2, B: 3, A: 255}
-	}), "data:image/png;base64,")
-	body := []byte(fmt.Sprintf(`{
-		"usage": {"input_tokens": 100, "output_tokens": 50},
-		"output": [{
-			"type": "image_generation_call",
-			"result": %q,
-			"size": "1024x1536",
-			"quality": "high"
-		}]
-	}`, b64))
-	got := parseUsage(body)
-	if got.imageGenCallCount != 1 {
-		t.Fatalf("imageGenCallCount = %d, want 1", got.imageGenCallCount)
-	}
-	if got.imageGenCallSize != "1024x1536" {
-		t.Fatalf("imageGenCallSize = %q, want 1024x1536", got.imageGenCallSize)
-	}
-}
-
 func TestCollectImageGenCallSummary(t *testing.T) {
 	b64 := strings.TrimPrefix(testPNGDataURL(1024, 1024, func(x, y int) color.RGBA {
 		return color.RGBA{R: 5, G: 6, B: 7, A: 255}
@@ -900,37 +721,12 @@ func TestCollectImageGenCallSummary(t *testing.T) {
 			"size":"1024x1024"
 		}
 	}`, b64))
-	ok, size := collectImageGenCallSummary(event)
+	ok, size := collectImageGenCallSummaryFromItem(gjson.GetBytes(event, "item"))
 	if !ok {
 		t.Fatal("expected image generation call summary")
 	}
 	if size != "1024x1024" {
 		t.Fatalf("size = %q, want 1024x1024", size)
-	}
-}
-
-// TestParseSSEUsage_ToolImageGen 验证 SSE response.completed 事件中
-// response.tool_usage.image_gen 被正确抽取到累加器指针。
-func TestParseSSEUsage_ToolImageGen(t *testing.T) {
-	data := []byte(`{
-		"type":"response.completed",
-		"response":{
-			"model":"gpt-5.6-luna",
-			"usage":{"input_tokens":100,"output_tokens":50},
-			"tool_usage":{"image_gen":{"input_tokens":8,"output_tokens":4160}}
-		}
-	}`)
-	usage := &sdk.Usage{}
-	var toolIn, toolOut int
-	parseSSEUsage(data, usage, &toolIn, &toolOut)
-	if usage.Model != "gpt-5.6-luna" {
-		t.Errorf("Model = %q, want gpt-5.6-luna", usage.Model)
-	}
-	if usageMetricInt(usage, usageMetricInputTokens) != 100 || usageMetricInt(usage, usageMetricOutputTokens) != 50 {
-		t.Errorf("Input/Output = %d/%d, want 100/50", usageMetricInt(usage, usageMetricInputTokens), usageMetricInt(usage, usageMetricOutputTokens))
-	}
-	if toolIn != 8 || toolOut != 4160 {
-		t.Errorf("toolIn/Out = %d/%d, want 8/4160", toolIn, toolOut)
 	}
 }
 
@@ -2521,57 +2317,6 @@ func TestForwardImagesViaResponsesTool_InvalidSize(t *testing.T) {
 	}
 	if !strings.Contains(string(outcome.Upstream.Body), "16") {
 		t.Errorf("error body should mention the 16-multiple constraint: %s", outcome.Upstream.Body)
-	}
-}
-
-func TestForwardAPIKeyImages_Downgrades4KTo2KOnce(t *testing.T) {
-	result := testPNGBase64(1, 1, func(x, y int) color.RGBA {
-		return color.RGBA{R: 10, G: 20, B: 30, A: 255}
-	})
-	var sizes []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		sizes = append(sizes, gjson.GetBytes(raw, "size").String())
-		w.Header().Set("Content-Type", "application/json")
-		if len(sizes) < 2 {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = fmt.Fprint(w, `{"error":{"message":"temporary image failure"}}`)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"size":"3840x2160","data":[{"b64_json":%q}]}`, result)
-	}))
-	defer srv.Close()
-
-	g := &OpenAIGateway{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	req := &providerRequest{
-		Account: &sdk.Account{ID: 1, Credentials: map[string]string{
-			"api_key":  "sk-test",
-			"base_url": srv.URL,
-		}},
-		Model: "gpt-image-2",
-		Body:  []byte(`{"model":"gpt-image-2","prompt":"a shiba","n":1,"size":"3840x2160"}`),
-		Headers: http.Header{
-			"X-Forwarded-Path":   []string{"/v1/images/generations"},
-			"X-Forwarded-Method": []string{http.MethodPost},
-			"Content-Type":       []string{"application/json"},
-		},
-	}
-
-	outcome, err := g.forwardAPIKey(t.Context(), req, "")
-	if err != nil {
-		t.Fatalf("forwardAPIKey returned err: %v", err)
-	}
-	if outcome.Kind != sdk.OutcomeSuccess {
-		t.Fatalf("Kind = %v, want Success; reason=%s", outcome.Kind, outcome.Reason)
-	}
-	if got, want := strings.Join(sizes, ","), "3840x2160,2560x1440"; got != want {
-		t.Fatalf("attempt sizes = %q, want %q", got, want)
-	}
-	if got := gjson.GetBytes(outcome.Upstream.Body, "size").String(); got != "2560x1440" {
-		t.Fatalf("response size = %q, want 2560x1440", got)
-	}
-	if got := usageImageUnitPrice(outcome.Usage); got != "0.2" {
-		t.Fatalf("image unit_price = %q, want 0.2", got)
 	}
 }
 

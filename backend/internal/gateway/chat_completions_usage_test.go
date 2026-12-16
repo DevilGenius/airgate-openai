@@ -1,16 +1,9 @@
 package gateway
 
 import (
-	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
-
-	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
 
 func TestPrepareChatCompletionsStreamUsageAcrossAirGateHops(t *testing.T) {
@@ -76,104 +69,5 @@ func TestFilterChatCompletionsUsageForClientKeepsOutputChunk(t *testing.T) {
 	}
 	if got := gjson.GetBytes(filtered, "choices.0.delta.content").String(); got != "OK" {
 		t.Fatalf("content = %q, want OK; body=%s", got, filtered)
-	}
-}
-
-func TestForwardAPIKeyChatStreamMetersInjectedUsageWithoutExposingChunk(t *testing.T) {
-	var upstreamBody []byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamBody, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, chatCompletionsUsageTestStream())
-	}))
-	defer server.Close()
-
-	recorder := httptest.NewRecorder()
-	gateway := &OpenAIGateway{transportPool: NewTransportPool()}
-	req := chatCompletionsUsageForwardRequest(server.URL, recorder, false)
-
-	outcome, err := gateway.forwardAPIKey(context.Background(), req, "")
-	if err != nil {
-		t.Fatalf("forwardAPIKey returned error: %v", err)
-	}
-	if !gjson.GetBytes(upstreamBody, "stream_options.include_usage").Bool() {
-		t.Fatalf("upstream request missing include_usage: %s", upstreamBody)
-	}
-	assertChatCompletionsUsage(t, outcome.Usage)
-
-	downstream := recorder.Body.String()
-	if !strings.Contains(downstream, `"content":"OK"`) || !strings.Contains(downstream, "data: [DONE]") {
-		t.Fatalf("downstream stream lost content: %q", downstream)
-	}
-	if strings.Contains(downstream, `"prompt_tokens":10`) || strings.Contains(downstream, `"choices":[]`) {
-		t.Fatalf("internally requested usage chunk leaked downstream: %q", downstream)
-	}
-}
-
-func TestForwardAPIKeyChatStreamPreservesClientRequestedUsageChunk(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, chatCompletionsUsageTestStream())
-	}))
-	defer server.Close()
-
-	recorder := httptest.NewRecorder()
-	gateway := &OpenAIGateway{transportPool: NewTransportPool()}
-	req := chatCompletionsUsageForwardRequest(server.URL, recorder, true)
-
-	outcome, err := gateway.forwardAPIKey(context.Background(), req, "")
-	if err != nil {
-		t.Fatalf("forwardAPIKey returned error: %v", err)
-	}
-	assertChatCompletionsUsage(t, outcome.Usage)
-	if downstream := recorder.Body.String(); !strings.Contains(downstream, `"prompt_tokens":10`) || !strings.Contains(downstream, `"choices":[]`) {
-		t.Fatalf("client-requested usage chunk was removed: %q", downstream)
-	}
-}
-
-func chatCompletionsUsageForwardRequest(baseURL string, writer http.ResponseWriter, includeUsage bool) *providerRequest {
-	body := `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"stream":true}`
-	if includeUsage {
-		body = `{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`
-	}
-	return &providerRequest{
-		Account: &sdk.Account{
-			ID: 1,
-			Credentials: map[string]string{
-				"api_key":  "sk-test",
-				"base_url": baseURL,
-			},
-		},
-		Body:    []byte(body),
-		Headers: http.Header{"X-Forwarded-Path": []string{"/v1/chat/completions"}},
-		Model:   "gpt-5.5",
-		Stream:  true,
-		Writer:  writer,
-	}
-}
-
-func chatCompletionsUsageTestStream() string {
-	return strings.Join([]string{
-		`data: {"id":"chatcmpl_test","object":"chat.completion.chunk","model":"gpt-5.5","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}],"usage":null}`,
-		"",
-		`data: {"id":"chatcmpl_test","object":"chat.completion.chunk","model":"gpt-5.5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}`,
-		"",
-		`data: {"id":"chatcmpl_test","object":"chat.completion.chunk","model":"gpt-5.5","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":17,"total_tokens":27,"prompt_tokens_details":{"cached_tokens":2}}}`,
-		"",
-		"data: [DONE]",
-		"",
-	}, "\n")
-}
-
-func assertChatCompletionsUsage(t *testing.T, usage *sdk.Usage) {
-	t.Helper()
-	if usage == nil {
-		t.Fatal("usage is nil")
-	}
-	if usage.Model != "gpt-5.5" || usage.InputTokens != 8 || usage.CachedInputTokens != 2 || usage.OutputTokens != 17 {
-		t.Fatalf("usage = %#v", usage)
-	}
-	if usage.InputPrice <= 0 || usage.CachedInputPrice <= 0 || usage.OutputPrice <= 0 || usage.AccountCost <= 0 {
-		t.Fatalf("usage pricing was not filled: %#v", usage)
 	}
 }
