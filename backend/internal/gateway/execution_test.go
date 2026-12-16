@@ -264,3 +264,67 @@ func TestNativeTokenSchemeDoesNotGuessMissingFacts(t *testing.T) {
 		t.Fatal("media exceeds input")
 	}
 }
+
+func TestNativeChatServiceTierNormalizationCacheKeyAndUsageFallback(t *testing.T) {
+	longKey := strings.Repeat("k", 80)
+	for _, tc := range []struct {
+		name           string
+		body           string
+		headers        map[string]string
+		wantSentTier   string
+		wantBilledTier string
+		checkCacheKey  bool
+	}{
+		{
+			name:           "omitted defaults to default",
+			body:           `{"model":"x","messages":[{"role":"user","content":"hi"}]}`,
+			wantSentTier:   "default",
+			wantBilledTier: "default",
+		},
+		{
+			name:           "fast normalizes to priority and falls back for billing",
+			body:           `{"model":"x","service_tier":"fast","prompt_cache_key":"` + longKey + `","messages":[{"role":"user","content":"hi"}]}`,
+			wantSentTier:   "priority",
+			wantBilledTier: "priority",
+			checkCacheKey:  true,
+		},
+		{
+			name:           "group override wins and falls back for billing",
+			body:           `{"model":"x","service_tier":"default","messages":[{"role":"user","content":"hi"}]}`,
+			headers:        map[string]string{"x-airgate-service-tier": "flex"},
+			wantSentTier:   "flex",
+			wantBilledTier: "flex",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.UnmarshalRead(r.Body, &gotBody); err != nil {
+					t.Error(err)
+				}
+				// Omit service_tier in upstream response to exercise requested-tier billing fallback.
+				_, _ = io.WriteString(w, `{"model":"mapped","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}}`)
+			}))
+			defer server.Close()
+			req := nativeExecutionRequest(server.URL)
+			req.Input.Native.Body = []byte(tc.body)
+			req.Input.Native.Headers = tc.headers
+			result, err := (&OpenAIGateway{}).Execute(context.Background(), req, &nativeExecutionSink{})
+			if err != nil || result.Status != execution.Completed || result.Usage == nil {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if gotBody["service_tier"] != tc.wantSentTier {
+				t.Fatalf("sent service_tier=%v, want %s", gotBody["service_tier"], tc.wantSentTier)
+			}
+			if tc.checkCacheKey {
+				key, _ := gotBody["prompt_cache_key"].(string)
+				if key == "" || key == longKey || len(key) > maxUpstreamPromptCacheKeyLength {
+					t.Fatalf("prompt_cache_key not normalized: %q", key)
+				}
+			}
+			if got := result.Usage.Items[0].Attributes["service_tier"]; got != tc.wantBilledTier {
+				t.Fatalf("billed service_tier=%q, want %q", got, tc.wantBilledTier)
+			}
+		})
+	}
+}

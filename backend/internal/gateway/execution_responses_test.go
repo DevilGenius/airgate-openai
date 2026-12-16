@@ -230,6 +230,81 @@ func TestNativeRoutingNeverInfersAnAnchorForStatelessReplay(t *testing.T) {
 	}
 }
 
+func TestExecuteOAuthCrossProtocolConversationFallbackSessionHeadersAndBillingTier(t *testing.T) {
+	type observed struct {
+		cacheKey   string
+		sessionID  string
+		sessionHyp string
+		threadID   string
+		turnState  string
+		prevRespID string
+	}
+	var calls []observed
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, observed{
+			cacheKey:   gjson.GetBytes(body, "prompt_cache_key").String(),
+			sessionID:  r.Header.Get("session_id"),
+			sessionHyp: r.Header.Get("session-id"),
+			threadID:   r.Header.Get("thread-id"),
+			turnState:  r.Header.Get("x-codex-turn-state"),
+			prevRespID: gjson.GetBytes(body, "previous_response_id").String(),
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("x-codex-turn-state", "turn-state-1")
+		// Omit service_tier in response to verify billing falls back to requested priority tier.
+		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_1","output":[],"usage":{"input_tokens":10,"output_tokens":4,"input_tokens_details":{"cached_tokens":0}}}}`+"\n\n")
+	}))
+	defer s.Close()
+
+	turn1 := `{"instructions":"sys","service_tier":"fast","input":[{"role":"user","content":[{"type":"input_text","text":"hello world"}]}]}`
+	turn2 := `{"instructions":"sys","service_tier":"fast","input":[{"role":"user","content":[{"type":"input_text","text":"hello world"}]},{"role":"assistant","content":[{"type":"output_text","text":"hi"}]},{"role":"user","content":[{"type":"input_text","text":"follow up"}]}]}`
+
+	run := func(scope, body string) execution.Result {
+		req := nativeExecutionRequest(s.URL)
+		req.Account.Type, req.Protocol = "oauth", "responses"
+		req.Account.Credentials["access_token"] = "access"
+		req.Input.Native.Headers = map[string]string{
+			"x-airgate-session-scope":   scope,
+			"x-airgate-expected-anchor": "none",
+		}
+		req.Input.Native.Body = []byte(body)
+		res, err := new(OpenAIGateway).Execute(t.Context(), req, new(nativeExecutionSink))
+		if err != nil || res.Status != execution.Completed || res.Usage == nil {
+			t.Fatalf("scope=%s res=%+v err=%v", scope, res, err)
+		}
+		return res
+	}
+
+	res1 := run("tenant-a", turn1)
+	res2 := run("tenant-a", turn2)
+	_ = run("tenant-b", turn1)
+
+	if len(calls) != 3 {
+		t.Fatalf("calls=%d", len(calls))
+	}
+	if got := res1.Usage.Items[0].Attributes["service_tier"]; got != "priority" {
+		t.Fatalf("turn1 billed service_tier=%q, want priority", got)
+	}
+	if got := res2.Usage.Items[0].Attributes["service_tier"]; got != "priority" {
+		t.Fatalf("turn2 billed service_tier=%q, want priority", got)
+	}
+	// Turn 1 & Turn 2 for tenant-a share the exact same scoped cache key and session/thread headers.
+	if calls[0].cacheKey == "" || calls[0].cacheKey != calls[0].sessionHyp || calls[0].cacheKey != calls[0].threadID || calls[0].cacheKey != calls[0].sessionID {
+		t.Fatalf("turn1 session/cache headers mismatch: %+v", calls[0])
+	}
+	if calls[1].cacheKey != calls[0].cacheKey || calls[1].sessionHyp != calls[0].sessionHyp || calls[1].threadID != calls[0].threadID {
+		t.Fatalf("turn2 did not reuse turn1 key/headers: turn1=%+v turn2=%+v", calls[0], calls[1])
+	}
+	if calls[1].turnState != "turn-state-1" || calls[1].prevRespID != "" {
+		t.Fatalf("turn2 turn-state/anchor wrong: %+v", calls[1])
+	}
+	// tenant-b with the identical prompt must be isolated from tenant-a.
+	if calls[2].cacheKey == "" || calls[2].cacheKey == calls[0].cacheKey || calls[2].turnState != "" {
+		t.Fatalf("tenant-b crossed isolation boundary: tenantA=%+v tenantB=%+v", calls[0], calls[2])
+	}
+}
+
 func TestExecuteOAuthImagesRejectInvalidInputsBeforeSend(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("invalid image request reached upstream")

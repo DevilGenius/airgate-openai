@@ -176,12 +176,17 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 		}
 	default:
 		encoded, err = sjson.SetBytes(req.Input.Native.Body, "model", req.Model)
-		if tier := normalizeOpenAIWireServiceTier(req.Input.Native.Headers["x-airgate-service-tier"]); err == nil && tier != "" {
-			encoded, err = sjson.SetBytes(encoded, "service_tier", tier)
+		if err == nil {
+			encoded = normalizePromptCacheKeyForUpstream(encoded)
+			encoded = applyOpenAIWireServiceTier(encoded, nativeProtocolHeaders(req.Input.Native.Headers))
 		}
 	}
 	if err != nil {
 		return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
+	}
+	var requestedTier string
+	if !image {
+		requestedTier = gjson.GetBytes(encoded, "service_tier").String()
 	}
 	hideChatUsage := stream && req.Protocol == "chat" && gjson.GetBytes(body["stream_options"], "include_usage").Type != gjson.True
 	if hideChatUsage {
@@ -283,7 +288,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 		if err := json.Unmarshal(data, &state); err != nil {
 			return result, err
 		}
-		var meter apiMeter
+		meter := apiMeter{requestedTier: requestedTier}
 		result.Usage, err = meter.measure(state.usageEnvelope, req.Protocol)
 		if err != nil {
 			return result, err
@@ -311,7 +316,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 	}
 	reader := generation.NewSSEReader(response.Body)
 	budget := streamResponseBudget{limit: responseLimitFor(ctx)}
-	var meter apiMeter
+	meter := apiMeter{requestedTier: requestedTier}
 	var completed responsesOutputAccumulator
 	emitted := false
 	for {

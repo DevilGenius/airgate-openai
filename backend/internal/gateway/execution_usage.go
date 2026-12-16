@@ -39,11 +39,12 @@ type apiTokenUsage struct {
 // One meter per response. Streaming counters are cumulative snapshots: merge
 // present fields, never sum chunks or forget a tier reported on an earlier one.
 type apiMeter struct {
-	tier       string
-	usage      apiTokenUsage
-	seenTools  map[string]bool
-	toolCounts map[string]int
-	imageSize  string
+	requestedTier string
+	tier          string
+	usage         apiTokenUsage
+	seenTools     map[string]bool
+	toolCounts    map[string]int
+	imageSize     string
 }
 
 type usageFields struct {
@@ -249,6 +250,9 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 		return nil, nil
 	}
 	tier := meter.tier
+	if tier == "" {
+		tier = normalizeOpenAIWireServiceTier(meter.requestedTier)
+	}
 	if tier == "" {
 		tier = defaultServiceTier
 	}

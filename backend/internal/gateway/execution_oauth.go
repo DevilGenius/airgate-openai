@@ -89,9 +89,10 @@ func (g *OpenAIGateway) nativeOAuthCredentials(ctx context.Context, req executio
 // Images and Responses share a single upstream Responses send. Only the
 // request/terminal projection differs; neither path can replay a generation.
 type nativeOAuthTurn struct {
-	headers http.Header
-	session openAISessionResolution
-	image   *imageMeter
+	headers       http.Header
+	session       openAISessionResolution
+	image         *imageMeter
+	requestedTier string
 }
 
 func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Request, sink execution.Sink, body map[string]jsontext.Value, stream bool, id int64) (execution.Result, error) {
@@ -120,9 +121,18 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		// Only Core can supply the authenticated scope. Do not share stored
 		// response IDs across principals, credentials or custom endpoints.
 		if scope := req.Input.Native.Headers["x-airgate-session-scope"]; scope != "" {
-			turn.session = resolveOpenAISessionWithScope(clientHeaders, req.Input.Native.Body, id, scope+"\x00"+req.Account.ID+"\x00"+base)
+			sessionScope := scope + "\x00" + req.Account.ID + "\x00" + base
+			turn.session = resolveOpenAISessionWithScope(clientHeaders, req.Input.Native.Body, id, sessionScope)
 			if turn.session.StateError != nil {
 				return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable"), nil
+			}
+			if turn.session.SessionKey == "" {
+				if fallbackKey := deriveNativeConversationCacheKey(body); fallbackKey != "" {
+					turn.session = resolveOpenAISessionWithScope(clientHeaders, []byte(`{"prompt_cache_key":`+strconv.Quote(fallbackKey)+`}`), id, sessionScope)
+					if turn.session.StateError != nil {
+						return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable"), nil
+					}
+				}
 			}
 		}
 		// Core only knows a digest of the last delivered anchor. Never silently
@@ -142,6 +152,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		if err := prepareNativeResponses(body, clientHeaders, turn.session, base == ChatGPTWSURL || base == ChatGPTSSEURL); err != nil {
 			return executionFailure(execution.NotSent, execution.InvalidRequest, err.Error()), nil
 		}
+		turn.requestedTier = gjson.ParseBytes(body["service_tier"]).String()
 		body["model"], _ = json.Marshal(req.Model)
 		if _, ok := body["instructions"]; !ok {
 			body["instructions"] = jsontext.Value(`""`)
@@ -164,7 +175,15 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 	turn.headers.Set("originator", resolveCodexOriginator(clientHeaders.Get("originator")))
 	if session := turn.session; session.SessionKey != "" {
 		updateSessionStateFromRequest(session, id)
-		turn.headers.Set("session_id", session.wireValue("session_id", session.SessionID))
+		wireSessionID := session.wireValue("session_id", session.SessionID)
+		if session.PromptCacheKey != "" && session.SessionID == session.PromptCacheKey {
+			wireSessionID = upstreamPromptCacheKey(session.wireValue("prompt_cache_key", session.PromptCacheKey))
+		}
+		if wireSessionID != "" {
+			turn.headers.Set("session_id", wireSessionID)
+			turn.headers.Set("session-id", wireSessionID)
+			turn.headers.Set("thread-id", wireSessionID)
+		}
 		if session.ConversationID != "" {
 			turn.headers.Set("conversation_id", session.wireValue("conversation_id", session.ConversationID))
 		}
@@ -172,7 +191,12 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 			turn.headers.Set("x-codex-turn-state", session.LastTurnState)
 		}
 	}
-	if ids := g.resolveCodexFingerprintIDs(&sdk.Account{ID: id, Credentials: credentials}, clientHeaders); ids != nil {
+	fingerprintHeaders := clientHeaders
+	if extractCodexClientSessionID(fingerprintHeaders) == "" && turn.session.SessionID != "" {
+		fingerprintHeaders = clientHeaders.Clone()
+		fingerprintHeaders.Set("session-id", turn.session.SessionID)
+	}
+	if ids := g.resolveCodexFingerprintIDs(&sdk.Account{ID: id, Credentials: credentials}, fingerprintHeaders); ids != nil {
 		metadata := make(map[string]any)
 		if raw := body["client_metadata"]; raw != nil {
 			if json.Unmarshal(raw, &metadata, protocol.PreserveNumbers()) != nil || metadata == nil {
@@ -292,7 +316,7 @@ func unsupportedOAuthLimit() execution.Result {
 func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink execution.Sink, stream bool, start time.Time, timing execution.Timing, read func() ([]byte, []byte, error)) (execution.Result, error) {
 	result := execution.Result{Status: execution.Completed, Evidence: execution.Executed, Timing: timing}
 	started := false
-	var meter apiMeter
+	meter := apiMeter{requestedTier: turn.requestedTier}
 	var document oauthDocument
 	var responseID string
 	budget := streamResponseBudget{limit: responseLimitFor(ctx)}
@@ -512,4 +536,51 @@ func minNativeDeadline(deadline time.Time, timeout time.Duration) time.Time {
 		return other
 	}
 	return deadline
+}
+
+// deriveNativeConversationCacheKey hashes the stable conversation prefix
+// (instructions + items up to the first user message) into a deterministic
+// UUID-shaped key so cross-protocol or headerless turns still keep prompt
+// caching and turn-state continuity once scoped by Core's session scope.
+func deriveNativeConversationCacheKey(body map[string]jsontext.Value) string {
+	rawInput := bytes.TrimSpace(body["input"])
+	if len(rawInput) == 0 || rawInput[0] != '[' {
+		return ""
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(rawInput, &items, protocol.PreserveNumbers()); err != nil || len(items) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	if rawInst := bytes.TrimSpace(body["instructions"]); len(rawInst) > 0 && rawInst[0] == '"' {
+		var inst string
+		if json.Unmarshal(rawInst, &inst) == nil && inst != "" {
+			_, _ = h.Write([]byte(inst))
+		}
+	}
+	_, _ = h.Write([]byte{0})
+	foundUser := false
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		cloned := maps.Clone(item)
+		delete(cloned, "id")
+		delete(cloned, "status")
+		encoded, err := json.Marshal(cloned, json.Deterministic(true))
+		if err != nil {
+			continue
+		}
+		_, _ = h.Write(encoded)
+		_, _ = h.Write([]byte{0})
+		if strings.EqualFold(strings.TrimSpace(jsonString(item["role"])), "user") {
+			foundUser = true
+			break
+		}
+	}
+	if !foundUser {
+		return ""
+	}
+	s := hex.EncodeToString(h.Sum(nil))
+	return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32]
 }
