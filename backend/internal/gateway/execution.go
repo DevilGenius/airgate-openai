@@ -40,7 +40,7 @@ func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error)
 		}
 		return execution.Endpoint{Interface: protocol.Interface{Protocol: id, Operation: "generate", Transport: "http"}, BaseURLRule: rule, HTTPPaths: generation.HTTPPaths(id), MeterScheme: nativeTokenScheme, MeterVersion: 1, Capabilities: caps}
 	}
-	return execution.Description{ContractVersion: execution.ContractVersion,
+	return execution.Description{
 		Templates: []execution.Template{
 			{ID: "api_key", AccountType: "apikey", Interfaces: []execution.Endpoint{endpoint("chat", apiRule), endpoint("responses", apiRule), imageEndpoint(false, apiRule), imageEndpoint(true, apiRule)}},
 			{ID: "oauth", AccountType: "oauth", Interfaces: []execution.Endpoint{endpoint("responses", oauthRule), imageEndpoint(false, oauthRule), imageEndpoint(true, oauthRule)}},

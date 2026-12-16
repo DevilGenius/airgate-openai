@@ -34,7 +34,6 @@ func BuildPluginInfo() sdk.PluginInfo {
 		ID:          PluginID,
 		Name:        PluginDisplayName,
 		Version:     PluginVersion,
-		SDKVersion:  sdk.SDKVersion,
 		Description: PluginDescription,
 		Author:      PluginAuthor,
 		Type:        sdk.PluginTypeGateway,

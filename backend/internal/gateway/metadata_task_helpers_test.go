@@ -36,7 +36,7 @@ func TestBuildPluginInfoAndRoutes(t *testing.T) {
 	if info.ID != PluginID || info.Name != PluginDisplayName || info.Type != sdk.PluginTypeGateway {
 		t.Fatalf("unexpected plugin info identity: %#v", info)
 	}
-	if info.Version != PluginVersion || info.SDKVersion != sdk.SDKVersion {
+	if info.Version != PluginVersion {
 		t.Fatalf("unexpected version fields: %#v", info)
 	}
 	if len(info.Dependencies) != 0 || len(PluginDependencies()) != 0 {
