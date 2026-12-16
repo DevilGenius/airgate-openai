@@ -26,7 +26,7 @@ func TestOAuthOverloadIsClassifiedWithoutClaimingNonExecution(t *testing.T) {
 			return data, data, nil
 		})
 		if r.Validate() != nil || r.Evidence != execution.PossiblyExecuted || r.Failure == nil || r.Failure.Class != execution.Transient ||
-			r.Failure.Scope != execution.ScopeModelFamily || r.Failure.HTTPStatus != 0 || string(r.UpstreamErrorBody()) != overloaded {
+			r.Failure.Scope != execution.ScopeModelFamily || r.Failure.Phase != execution.PhaseStream || r.Failure.HTTPStatus != 0 || string(r.UpstreamErrorBody()) != overloaded {
 			t.Fatalf("incorrect overload facts: %+v %v", r, err)
 		}
 		output := strings.Contains(prefix, "output_text")

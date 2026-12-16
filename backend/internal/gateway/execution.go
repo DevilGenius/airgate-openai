@@ -244,7 +244,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 		upstream.Header.Set("Accept", "text/event-stream")
 	}
 	if req.Account.ProxyURL != "" && g.transportPool == nil {
-		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable"), nil
+		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable").WithFailurePhase(execution.PhaseConnect), nil
 	}
 	client := g.buildHTTPClient(&sdk.Account{ID: id, Credentials: req.Account.Credentials, ProxyURL: req.Account.ProxyURL})
 	// Redirects may resend a generation or expose authorization to another host.
@@ -253,7 +253,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 	// Images REST is buffered upstream even when the client requests SSE.
 	response, cancel, err := g.doStreamableUpstream(ctx, client, upstream, stream && !image)
 	if err != nil {
-		return executionFailure(execution.PossiblyExecuted, execution.Transient, "upstream transport failed"), err
+		return execution.HTTPTransportFailure(err, "upstream transport failed")
 	}
 	defer cancel()
 	defer func() { _ = response.Body.Close() }()
@@ -301,7 +301,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			if result.Usage == nil && nativeContextRejected(data) {
 				return contextRejection(result.Timing).WithUpstreamError(data), nil
 			}
-			return nativeEventFailure(result, data, false)
+			return nativeEventFailure(result, data, false, execution.PhaseResponse)
 		}
 		if req.Protocol == "chat" && isChatCompletionsOutput(data) || req.Protocol == "responses" && responseItemsHaveOutput(gjson.GetBytes(data, "output")) {
 			result.Timing.FirstTokenMs = result.Timing.FirstEventMs
@@ -354,7 +354,7 @@ func (g *OpenAIGateway) executeAPIKeyNative(ctx context.Context, req execution.R
 			}
 			if event.failed() {
 				cacheNativeSafetyRejection(ctx, payload)
-				return nativeEventFailure(result, payload, emitted)
+				return nativeEventFailure(result, payload, emitted, execution.PhaseStream)
 			}
 			if req.Protocol == "responses" {
 				terminal = event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()

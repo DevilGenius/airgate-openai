@@ -84,6 +84,13 @@ func TestNativeOAuthReportsHTTPRejectionBeforeGeneration(t *testing.T) {
 			req.Account.Credentials = map[string]string{"access_token": "access", "base_url": scheme + strings.TrimPrefix(server.URL, "http") + "/codex"}
 			req.Input.Native.Body = []byte(`{"model":"original","input":"hello"}`)
 			result, err := (&OpenAIGateway{}).Execute(t.Context(), req, &nativeExecutionSink{})
+			wantPhase := execution.PhaseResponse
+			if scheme == "ws" {
+				wantPhase = execution.PhaseHandshake
+			}
+			if result.Failure == nil || result.Failure.Phase != wantPhase {
+				t.Fatalf("%s %d: expected phase %s, got %+v", scheme, code, wantPhase, result.Failure)
+			}
 			if err != nil || result.Validate() != nil || result.Failure == nil || result.Failure.HTTPStatus != code || (code == 429 && result.Failure.RetryAfter != 7*time.Second) || (scheme == "ws") != (result.Evidence == execution.NotSent) {
 				t.Errorf("%s %d: %+v failure=%+v err=%v", scheme, code, result, result.Failure, err)
 			}

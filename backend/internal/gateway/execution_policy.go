@@ -171,8 +171,8 @@ func initialRejection(result execution.Result, data []byte, started bool) bool {
 
 // A first-frame explicit rejection can prove that no work happened. An
 // overload is a classified terminal result, not proof of non-execution.
-func nativeEventFailure(result execution.Result, data []byte, started bool) (execution.Result, error) {
-	result = applyNativePolicy(result.WithUpstreamError(data))
+func nativeEventFailure(result execution.Result, data []byte, started bool, phase execution.FailurePhase) (execution.Result, error) {
+	result = applyNativePolicy(result.WithUpstreamError(data).WithFailurePhase(phase))
 	if result.Failure.Class == execution.Transient && result.Failure.Scope == execution.ScopeModelFamily &&
 		result.Usage == nil && result.Timing.FirstTokenMs == 0 {
 		// Preserve PossiblyExecuted and let Core decide whether it can switch routes.

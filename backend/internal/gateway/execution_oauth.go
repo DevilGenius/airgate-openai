@@ -124,13 +124,13 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 			sessionScope := scope + "\x00" + req.Account.ID + "\x00" + base
 			turn.session = resolveOpenAISessionWithScope(clientHeaders, req.Input.Native.Body, id, sessionScope)
 			if turn.session.StateError != nil {
-				return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable"), nil
+				return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable").WithFailurePhase(execution.PhaseSession), nil
 			}
 			if turn.session.SessionKey == "" {
 				if fallbackKey := deriveNativeConversationCacheKey(body); fallbackKey != "" {
 					turn.session = resolveOpenAISessionWithScope(clientHeaders, []byte(`{"prompt_cache_key":`+strconv.Quote(fallbackKey)+`}`), id, sessionScope)
 					if turn.session.StateError != nil {
-						return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable"), nil
+						return executionFailure(execution.NotSent, execution.Transient, "OAuth session unavailable").WithFailurePhase(execution.PhaseSession), nil
 					}
 				}
 			}
@@ -229,6 +229,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 			if response.StatusCode >= 400 {
 				failure := execution.ReadHTTPFailure(response)
 				failure.Evidence = execution.NotSent // no response.create frame sent
+				failure.Failure.Phase = execution.PhaseHandshake
 				failure = classifyNativeHTTPFailure(response, req.Protocol, false, failure)
 				if response.StatusCode == http.StatusPaymentRequired && failure.Failure.Class == execution.InvalidRequest {
 					failure.Failure.Class, failure.Failure.Scope = execution.AccountDisabled, execution.ScopeAccount
@@ -236,7 +237,7 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 				return oauthBearerFailure(req, credentials, failure), nil
 			}
 		}
-		return executionFailure(execution.NotSent, execution.Transient, "OAuth handshake failed"), nil
+		return executionFailure(execution.NotSent, execution.Transient, "OAuth handshake failed").WithFailurePhase(execution.PhaseHandshake), nil
 	}
 	var timing execution.Timing
 	timing.Dialed(start)
@@ -247,10 +248,10 @@ func (g *OpenAIGateway) executeOAuthNative(ctx context.Context, req execution.Re
 		updateSessionStateTurnState(turn.session.SessionKey, decodeTurnStateHeader(response.Header))
 	}
 	if err := conn.SetWriteDeadline(minNativeDeadline(req.Deadline, 30*time.Second)); err != nil {
-		return executionFailure(execution.NotSent, execution.Transient, "WebSocket deadline failed"), err
+		return executionFailure(execution.NotSent, execution.Transient, "WebSocket deadline failed").WithFailurePhase(execution.PhaseSend), err
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, message); err != nil {
-		return executionFailure(execution.PossiblyExecuted, execution.Transient, "WebSocket send failed"), err
+		return executionFailure(execution.PossiblyExecuted, execution.Transient, "WebSocket send failed").WithFailurePhase(execution.PhaseSend), err
 	}
 	return turn.consume(ctx, req.Account.ID, sink, stream, start, timing, func() ([]byte, []byte, error) {
 		if err := conn.SetReadDeadline(req.Deadline); err != nil {
@@ -362,7 +363,7 @@ func (turn nativeOAuthTurn) consume(ctx context.Context, accountID string, sink 
 			if initialRejection(result, data, started) && json.Unmarshal(event.Error, &problem) == nil && problem.unsupportedLimit() {
 				return unsupportedOAuthLimit().WithUpstreamError(data), nil
 			}
-			return nativeEventFailure(result, data, started)
+			return nativeEventFailure(result, data, started, execution.PhaseStream)
 		}
 		started = true
 		terminal := event.Type == "response.completed" || event.Type == "response.done" || event.outputLimitReached()
@@ -471,7 +472,7 @@ func normalizeNativeOAuthBody(body map[string]jsontext.Value, endpoint string) e
 
 func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Request, sink execution.Sink, stream bool, credentials map[string]string, endpoint string, body map[string]jsontext.Value, turn nativeOAuthTurn) (execution.Result, error) {
 	if req.Account.ProxyURL != "" && g.transportPool == nil {
-		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable"), nil
+		return executionFailure(execution.NotSent, execution.Transient, "proxy transport pool unavailable").WithFailurePhase(execution.PhaseConnect), nil
 	}
 	body["stream"] = jsontext.Value(`true`)
 	delete(body, "type")
@@ -497,7 +498,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	// OAuth HTTP always consumes SSE, including buffered client responses.
 	response, cancel, err := g.doStreamableUpstream(ctx, client, upstream, true)
 	if err != nil {
-		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth HTTP send failed"), err
+		return execution.HTTPTransportFailure(err, "OAuth HTTP send failed")
 	}
 	defer cancel()
 	defer func() { _ = response.Body.Close() }()
@@ -514,7 +515,7 @@ func (g *OpenAIGateway) executeOAuthSSE(ctx context.Context, req execution.Reque
 	// a terminal response; an absent header alone is not evidence of failure.
 	if contentType != "" && !strings.HasPrefix(contentType, "text/event-stream") {
 		mediaType, _, _ := mime.ParseMediaType(contentType)
-		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType), nil
+		return executionFailure(execution.PossiblyExecuted, execution.Transient, "OAuth upstream did not return SSE: content_type="+mediaType).WithFailurePhase(execution.PhaseResponse), nil
 	}
 	updateSessionStateTurnState(turn.session.SessionKey, decodeTurnStateHeader(response.Header))
 	reader := generation.NewMediaSSEReader(response.Body)
