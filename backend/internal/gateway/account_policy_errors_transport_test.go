@@ -70,6 +70,26 @@ func TestErrorJSONAndClassificationHelpers(t *testing.T) {
 	if !isDisabledAccountText("account suspended") || isDisabledAccountText("") {
 		t.Fatal("disabled account text helper unexpected")
 	}
+	if !isDisabledAccountText("token_revoked") || !isDisabledAccountText("Encountered invalidated oauth token for user, failing request") {
+		t.Fatal("revoked oauth token must be treated as disabled account")
+	}
+	if isDisabledAccountText("token_expired", "Provided authentication token is expired") {
+		t.Fatal("normal expired token must not be treated as disabled account")
+	}
+	revokedProbe := usageProbeHTTPResponse(
+		&http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}},
+		[]byte(`{"error":{"code":"token_revoked","message":"Encountered invalidated oauth token for user, failing request"}}`),
+	)
+	if revokedProbe.failure == nil || revokedProbe.failure.Failure.Class != "account_disabled" {
+		t.Fatalf("usageProbeHTTPResponse(401 token_revoked) = %+v, want account_disabled", revokedProbe.failure)
+	}
+	expiredProbe := usageProbeHTTPResponse(
+		&http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}},
+		[]byte(`{"error":{"code":"token_expired","message":"Provided authentication token is expired"}}`),
+	)
+	if expiredProbe.failure == nil || expiredProbe.failure.Failure.Class != "authentication" {
+		t.Fatalf("usageProbeHTTPResponse(401 token_expired) = %+v, want authentication", expiredProbe.failure)
+	}
 	for _, msg := range []string{"model_not_found", "this model does not exist", "invalid model"} {
 		if !isModelUnsupportedText(msg) {
 			t.Fatalf("model unsupported text not detected: %q", msg)

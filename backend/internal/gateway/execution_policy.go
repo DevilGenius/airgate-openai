@@ -78,7 +78,7 @@ func applyNativePolicy(result execution.Result) execution.Result {
 			}
 		}
 	case status == 402 && isDeactivatedWorkspaceText(code, kind, msg),
-		(status == 400 || status == 403 || inBand) && isDisabledAccountText(code, kind, msg):
+		(status == 400 || status == 401 || status == 403 || inBand) && isDisabledAccountText(code, kind, msg):
 		f.Class, f.Scope = execution.AccountDisabled, execution.ScopeAccount
 	case status == 400 || status == 404 || inBand && (kind == "invalid_request_error" || isModelUnavailable(code, msg)):
 		if isModelUnavailable(code, msg) && (node.Get("param").String() == "" || node.Get("param").String() == "model") {

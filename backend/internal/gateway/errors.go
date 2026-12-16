@@ -223,7 +223,9 @@ func isDisabledAccountText(parts ...string) bool {
 	}
 	return disabledAccountPattern.MatchString(combined) ||
 		strings.Contains(combined, "not an active member of the selected workspace") ||
-		strings.Contains(combined, "personal access token owner is inactive")
+		strings.Contains(combined, "personal access token owner is inactive") ||
+		strings.Contains(combined, "token revoked") ||
+		strings.Contains(combined, "invalidated oauth token")
 }
 
 func isDeactivatedWorkspaceText(parts ...string) bool {
