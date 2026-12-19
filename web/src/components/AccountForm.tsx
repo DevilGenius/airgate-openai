@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { cssVar } from '@devilgenius/airgate-theme';
+import { cssVar } from '#sdk/helpers';
 import type {
   AccountFormProps,
   PluginBatchAccountInput,
   PluginOAuthBatchExchangeResult,
   PluginOAuthBridge,
   PluginOAuthExchangeResult,
-} from '@devilgenius/airgate-theme/plugin';
+} from '#sdk/plugin';
 import { normalizeAccountPlan } from './accountPlan';
 
 type BatchExchangeResult = PluginOAuthBatchExchangeResult;

@@ -1,4 +1,4 @@
-import type { UsageRecordSurfaceProps } from '@devilgenius/airgate-theme/plugin';
+import type { UsageRecordSurfaceProps } from '#sdk/plugin';
 import type { CSSProperties } from 'react';
 
 type UsageContext = {

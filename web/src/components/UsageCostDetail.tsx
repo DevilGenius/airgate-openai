@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import type { UsageRecordSurfaceProps } from '@devilgenius/airgate-theme/plugin';
+import type { UsageRecordSurfaceProps } from '#sdk/plugin';
 
 interface UsageCostDetailItem {
   key?: string;

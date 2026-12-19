@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import type { AccountSurfaceProps } from '@devilgenius/airgate-theme/plugin';
+import type { AccountSurfaceProps } from '#sdk/plugin';
 
 interface UsageWindowItem {
   key?: string;

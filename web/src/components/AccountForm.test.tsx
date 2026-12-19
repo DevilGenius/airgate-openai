@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountForm } from './AccountForm';
-import type { AccountFormProps } from '@devilgenius/airgate-theme/plugin';
+import type { AccountFormProps } from '#sdk/plugin';
 
 function Harness({
   accountType,

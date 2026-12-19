@@ -1,5 +1,5 @@
 import { AccountForm } from './components/AccountForm';
-import type { PluginFrontendModule } from '@devilgenius/airgate-theme/plugin';
+import type { PluginFrontendModule } from '#sdk/plugin';
 import { OpenAIIcon } from './components/OpenAIIcon';
 import { AccountIdentity } from './components/AccountIdentity';
 import { UsageCostDetail } from './components/UsageCostDetail';

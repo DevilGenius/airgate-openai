@@ -29,27 +29,26 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
       - uses: actions/setup-node@v6
         with:
           node-version: 22
 
-      - name: Enable pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@12.15.0 --activate
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
 
       - name: Build frontend
-        run: cd web && pnpm install --frozen-lockfile && pnpm run build
+        run: cd web && bun install --frozen-lockfile && bun run build
 
       - name: Embed web dist
         run: |
           rm -rf backend/internal/gateway/webdist
           cp -r web/dist backend/internal/gateway/webdist
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.sum
 
       - name: Build backend binary
         env:

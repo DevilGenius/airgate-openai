@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { AccountSurfaceProps } from '@devilgenius/airgate-theme/plugin';
+import type { AccountSurfaceProps } from '#sdk/plugin';
 import { accountPlanLabel, planUsesSubscriptionExpiry } from './accountPlan';
 import { AccountTypeIcon } from './AccountTypeIcon';
 
