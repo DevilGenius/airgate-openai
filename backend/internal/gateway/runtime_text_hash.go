@@ -313,11 +313,6 @@ func textSafetyCacheHitOutcome() sdk.ForwardOutcome {
 	}
 }
 
-func isInvalidEncryptedContentOutcome(outcome sdk.ForwardOutcome, err error) bool {
-	rejection, ok := explicitTextHashRejectionFromOutcome(outcome, err)
-	return ok && rejection.Code == "invalid_encrypted_content"
-}
-
 func isPromptUsagePolicyRejectionOutcome(outcome sdk.ForwardOutcome, err error) bool {
 	rejection, ok := explicitTextHashRejectionFromOutcome(outcome, err)
 	return ok && rejection.Code == promptUsagePolicyErrorCode

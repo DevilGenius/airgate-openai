@@ -56,11 +56,6 @@ func (g *OpenAIGateway) cacheTextSafetyRejection(ctx context.Context) {
 	}
 }
 
-func encryptedContentCacheForTest(g *OpenAIGateway) *safetyRequestCache {
-	g.runtimeHash.initialize()
-	return &g.runtimeHash.text.encryptedContent
-}
-
 type encryptedContentRetryRequestState = enabledEncryptedContentHashSession
 
 func (g *OpenAIGateway) newEncryptedContentRetryRequestState() *encryptedContentRetryRequestState {

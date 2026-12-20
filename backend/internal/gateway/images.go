@@ -146,22 +146,6 @@ func normalizeImageUpstreamError(statusCode int, body []byte, headers http.Heade
 	}, imageSafetyInvalidRequestMessage, true
 }
 
-func invalidImageInputClientOutcome(upstreamReason string) sdk.ForwardOutcome {
-	body := buildImagesErrorBodyWithCode(http.StatusBadRequest, invalidImageInputCode, invalidImageInputMessage)
-	return sdk.ForwardOutcome{
-		Kind: sdk.OutcomeClientError,
-		Upstream: sdk.UpstreamResponse{
-			StatusCode: http.StatusBadRequest,
-			Headers: http.Header{
-				"Content-Type":   []string{"application/json"},
-				"Content-Length": []string{strconv.Itoa(len(body))},
-			},
-			Body: body,
-		},
-		Reason: upstreamReason,
-	}
-}
-
 func writeImageOutcomeErrorSSE(w http.ResponseWriter, outcome sdk.ForwardOutcome) error {
 	sdk.BeginStreamCompletion(w)
 	var body []byte
@@ -213,16 +197,6 @@ func imageSizeAttemptsForRequest(size string) []imageSizeAttempt {
 		attempts = append(attempts, imageSizeAttempt{Size: fallbackSize, Downgrade: true, RetryIndex: i})
 	}
 	return attempts
-}
-
-func imagesResponseOptionsForAttempt(base imagesResponseOptions, attempt imageSizeAttempt) imagesResponseOptions {
-	if attempt.Size == "" {
-		return base
-	}
-	base.BillingSize = attempt.Size
-	base.RequestSize = attempt.Size
-	base.ForceBillingSize = true
-	return base
 }
 
 func imagesRequestBodyForAttempt(body []byte, contentType string, isEdit bool, attempt imageSizeAttempt) ([]byte, string, error) {
@@ -407,16 +381,6 @@ func imageGenerationBillingModel(responseModel, requestModel string) string {
 		}
 	}
 	return imageToolCostModel
-}
-
-// estimateImageCountFromTokens 从 image output token 数反推生成的图片张数。
-// 用于 API Key 直通路径，该路径没有显式的图片计数。
-// 1024×1024 medium ≈ 1056 tokens/张，取 1000 做除数向上取整。
-func estimateImageCountFromTokens(outputTokens int) int {
-	if outputTokens <= 0 {
-		return 0
-	}
-	return (outputTokens + 999) / 1000
 }
 
 // imagesRequest 归一化后的 Images API 请求（同时承载 /generations 与 /edits）。
@@ -649,65 +613,6 @@ func parseImagesRequest(body []byte, contentType string, isEdit bool) (*imagesRe
 
 func isMultipartContentType(contentType string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "multipart/")
-}
-
-func stripMultipartFields(body []byte, contentType string, fieldNames ...string) ([]byte, string, error) {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return nil, "", fmt.Errorf("multipart content-type 解析失败: %w", err)
-	}
-	boundary := params["boundary"]
-	if boundary == "" {
-		return nil, "", fmt.Errorf("multipart content-type 缺少 boundary")
-	}
-
-	drop := make(map[string]struct{}, len(fieldNames))
-	for _, name := range fieldNames {
-		drop[name] = struct{}{}
-	}
-
-	reader := multipart.NewReader(bytes.NewReader(body), boundary)
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-	for {
-		part, err := reader.NextPart()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			_ = writer.Close()
-			return nil, "", fmt.Errorf("multipart 读取失败: %w", err)
-		}
-
-		header := textproto.MIMEHeader{}
-		for key, values := range part.Header {
-			header[key] = append([]string(nil), values...)
-		}
-		name := part.FormName()
-		data, readErr := io.ReadAll(part)
-		_ = part.Close()
-		if readErr != nil {
-			_ = writer.Close()
-			return nil, "", fmt.Errorf("读取 multipart part %q 失败: %w", name, readErr)
-		}
-		if _, ok := drop[name]; ok {
-			continue
-		}
-
-		dst, err := writer.CreatePart(header)
-		if err != nil {
-			_ = writer.Close()
-			return nil, "", err
-		}
-		if _, err := dst.Write(data); err != nil {
-			_ = writer.Close()
-			return nil, "", err
-		}
-	}
-	if err := writer.Close(); err != nil {
-		return nil, "", err
-	}
-	return buf.Bytes(), writer.FormDataContentType(), nil
 }
 
 func imagesResponseOptionsFromRequestBody(body []byte, contentType string, isEdit bool) imagesResponseOptions {
@@ -1209,56 +1114,6 @@ func validateImageSize(size, model string) error {
 
 func cleanImageConstraintValue(value string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-}
-
-// prepareAPIKeyImageRequest 是 API Key 直通路径上图片请求的唯一预处理入口，按顺序做三件事：
-//  1. 写入 Core 选择的上游模型，必须在解析/重建 body 之前；
-//  2. body 归一化：/v1/images/edits 的 JSON 转 multipart、剥离 stream / partial_images；
-//  3. 解析响应计费选项（size / quality 等）。
-//
-// 非图片请求直接返回零值选项，不做任何改写。
-func prepareAPIKeyImageRequest(ctx context.Context, req *providerRequest, reqPath string) (imagesResponseOptions, error) {
-	isImageEdit := isImagesEditRequest(reqPath)
-	opts := imagesResponseOptions{IsEdit: isImageEdit}
-	if req == nil || !isImagesRequest(reqPath) {
-		return opts, nil
-	}
-	if err := applyImageWireModel(req); err != nil {
-		return opts, err
-	}
-	if len(req.Body) == 0 {
-		return opts, nil
-	}
-
-	contentType := req.Headers.Get("Content-Type")
-	isMultipart := isMultipartContentType(contentType)
-	if !isImageEdit || isMultipart {
-		opts = imagesResponseOptionsFromRequestBody(req.Body, contentType, isImageEdit)
-	}
-	if isImageEdit && !isMultipart {
-		body, nextContentType, err := buildAPIKeyImagesEditMultipartBody(req.Body, contentType, ctx)
-		if err != nil {
-			return opts, err
-		}
-		req.Body = body
-		req.Headers.Set("Content-Type", nextContentType)
-		opts = imagesResponseOptionsFromRequestBody(body, nextContentType, true)
-	} else if isImageEdit && isMultipart && req.Stream {
-		body, nextContentType, err := stripMultipartFields(req.Body, contentType, "stream", "partial_images")
-		if err != nil {
-			return opts, err
-		}
-		req.Body = body
-		req.Headers.Set("Content-Type", nextContentType)
-		opts = imagesResponseOptionsFromRequestBody(body, nextContentType, true)
-	} else if !isMultipart {
-		for _, field := range []string{"stream", "partial_images"} {
-			if patched, err := sjson.DeleteBytes(req.Body, field); err == nil {
-				req.Body = patched
-			}
-		}
-	}
-	return opts, nil
 }
 
 func buildEditRegionAnnotation(req *imagesRequest, contexts ...context.Context) (string, error) {
@@ -2672,101 +2527,6 @@ func (g *OpenAIGateway) handleImagesResponse(resp *http.Response, start time.Tim
 // 异步图片任务轮询（apimart.ai 等异步上游）
 // ──────────────────────────────────────────────────────
 
-const (
-	asyncImagePollInitialDelay = 10 * time.Second
-	asyncImagePollInterval     = 5 * time.Second
-	asyncImagePollMaxAttempts  = 60
-)
-
-func waitAsyncImagePoll(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-// isAsyncImageTaskResponse 检测上游响应是否为异步任务模式（返回 task_id 而非图片数据）。
-func isAsyncImageTaskResponse(body []byte) (taskID string, ok bool) {
-	tid := gjson.GetBytes(body, "data.0.task_id").String()
-	if tid != "" {
-		return tid, true
-	}
-	tid = gjson.GetBytes(body, "data.task_id").String()
-	if tid != "" {
-		return tid, true
-	}
-	return "", false
-}
-
-// pollAsyncImageTask 轮询异步图片任务直到完成，返回转换为 OpenAI Images API 标准格式的响应体。
-func (g *OpenAIGateway) pollAsyncImageTask(
-	ctx context.Context,
-	account *sdk.Account,
-	taskID string,
-	logger *slog.Logger,
-) ([]byte, error) {
-	baseURL := strings.TrimRight(account.Credentials["base_url"], "/")
-	if baseURL == "" {
-		baseURL = "https://api.openai.com"
-	}
-	baseURL = strings.TrimSuffix(baseURL, "/v1")
-
-	pollURL := baseURL + "/v1/tasks/" + taskID
-	client := g.buildHTTPClient(account)
-
-	logger.Debug("images_async_task_poll_start", "task_id", taskID)
-
-	if err := waitAsyncImagePoll(ctx, asyncImagePollInitialDelay); err != nil {
-		return nil, err
-	}
-
-	for attempt := range asyncImagePollMaxAttempts {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-
-		pollReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("构建轮询请求失败: %w", err)
-		}
-		setAuthHeaders(pollReq, account)
-
-		pollResp, err := client.Do(pollReq)
-		if err != nil {
-			logger.Warn("images_async_task_poll_error",
-				"task_id", taskID, "attempt", attempt, sdk.LogFieldError, err)
-			if err := waitAsyncImagePoll(ctx, asyncImagePollInterval); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		body, _ := readLimitedErrorBody(pollResp.Body)
-		_ = pollResp.Body.Close()
-
-		status := gjson.GetBytes(body, "data.status").String()
-		logger.Debug("images_async_task_poll_status",
-			"task_id", taskID, "attempt", attempt, "status", status)
-
-		switch status {
-		case "completed":
-			return transformAsyncImageResult(body)
-		case "failed", "error":
-			return nil, classifyAsyncImageTaskFailure(body)
-		}
-
-		if err := waitAsyncImagePoll(ctx, asyncImagePollInterval); err != nil {
-			return nil, err
-		}
-	}
-	return nil, fmt.Errorf("异步图片任务 %s 超时", taskID)
-}
-
 func classifyAsyncImageTaskFailure(body []byte) error {
 	reason := gjson.GetBytes(body, "data.result.error").String()
 	if reason == "" {
@@ -2785,34 +2545,4 @@ func classifyAsyncImageTaskFailure(body []byte) error {
 		}
 	}
 	return fmt.Errorf("异步图片任务失败: %s", reason)
-}
-
-// transformAsyncImageResult 将异步任务完成响应转换为 OpenAI Images API 标准格式。
-func transformAsyncImageResult(body []byte) ([]byte, error) {
-	images := gjson.GetBytes(body, "data.result.images")
-	if !images.Exists() || !images.IsArray() {
-		return nil, fmt.Errorf("异步任务结果中未找到图片数据")
-	}
-
-	var dataItems []map[string]any
-	for _, img := range images.Array() {
-		urls := img.Get("url")
-		if urls.IsArray() {
-			for _, u := range urls.Array() {
-				dataItems = append(dataItems, map[string]any{"url": u.String()})
-			}
-		} else if urls.Type == gjson.String {
-			dataItems = append(dataItems, map[string]any{"url": urls.String()})
-		}
-	}
-
-	if len(dataItems) == 0 {
-		return nil, fmt.Errorf("异步任务结果中图片 URL 为空")
-	}
-
-	result := map[string]any{
-		"created": time.Now().Unix(),
-		"data":    dataItems,
-	}
-	return json.Marshal(result)
 }

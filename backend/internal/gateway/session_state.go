@@ -512,16 +512,6 @@ func updateSessionStateResponseID(sessionKey, responseID string, accountID int64
 	})
 }
 
-func clearSessionStateResponseID(sessionKey string) {
-	if sessionKey == "" {
-		return
-	}
-	touchSessionState(sessionKey, func(state *openAISessionState) {
-		state.LastResponseID = ""
-		state.LastResponseAt = time.Time{}
-	})
-}
-
 func updateSessionStateTurnState(sessionKey, turnState string) {
 	turnState = strings.TrimSpace(turnState)
 	if sessionKey == "" || turnState == "" {

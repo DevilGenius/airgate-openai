@@ -148,13 +148,6 @@ func newTokenUsage(modelID, reportedTier string, inputTokens, outputTokens, cach
 	return usage
 }
 
-func setUsageReasoningEffort(usage *sdk.Usage, effort string) {
-	if usage == nil || effort == "" {
-		return
-	}
-	usage.ReasoningEffort = effort
-}
-
 // The single billing-tier assignment point, also used by incremental parsers.
 func setUsageServiceTier(usage *sdk.Usage, reportedTier string, requestedTier ...string) {
 	if usage == nil {

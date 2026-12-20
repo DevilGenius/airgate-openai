@@ -134,18 +134,6 @@ func BuildPluginInfo() sdk.PluginInfo {
 	}
 }
 
-var openAIRoutes = func() map[string]bool {
-	routes := make(map[string]bool)
-	for _, route := range PluginRouteDefinitions() {
-		routes[route.Path] = true
-	}
-	return routes
-}()
-
-func isOpenAIRoute(path string) bool {
-	return openAIRoutes[path]
-}
-
 func PluginRouteDefinitions() []sdk.RouteDefinition {
 	return []sdk.RouteDefinition{
 		{Method: "POST", Path: "/v1/responses", Description: "Responses API（Codex 核心端点）"},

@@ -213,21 +213,6 @@ func applyCodexFingerprintMetadata(metadata map[string]any, ids *codexFingerprin
 	}
 }
 
-func applyCodexFingerprintWebSocketMessage(body []byte, ids *codexFingerprintIDs) []byte {
-	if len(body) == 0 || ids == nil {
-		return body
-	}
-	var payload map[string]any
-	if json.Unmarshal(body, &payload) != nil {
-		return body
-	}
-	messageType, ok := payload["type"].(string)
-	if !ok || strings.TrimSpace(messageType) != "response.create" {
-		return body
-	}
-	return applyCodexFingerprintBody(body, ids)
-}
-
 func passCodexFingerprintCarrierHeaders(src, dst http.Header) {
 	if src == nil || dst == nil {
 		return

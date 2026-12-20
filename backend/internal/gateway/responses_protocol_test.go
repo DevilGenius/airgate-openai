@@ -139,11 +139,3 @@ func TestBuildWebSocketHeadersRebuildsOwnedFields(t *testing.T) {
 		})
 	}
 }
-
-type responsesProtocolClient struct {
-	*websocket.Conn
-	info sdk.WebSocketConnectInfo
-}
-
-func (c *responsesProtocolClient) ConnectInfo() *sdk.WebSocketConnectInfo { return &c.info }
-func (c *responsesProtocolClient) Close(_ int, _ string) error            { return c.Conn.Close() }

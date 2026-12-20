@@ -327,15 +327,6 @@ func parseResponsesFailureEvent(eventType string, data []byte) error {
 	return nil
 }
 
-func isResponsesTerminalEvent(eventType string) bool {
-	switch eventType {
-	case "response.completed", "response.done", "response.incomplete", "response.failed", "error":
-		return true
-	default:
-		return false
-	}
-}
-
 func cacheCreationTokensFromUsage(usage gjson.Result) int {
 	return cacheCreationTokensFromFields(func(path string) (int, bool) {
 		value := usage.Get(path)

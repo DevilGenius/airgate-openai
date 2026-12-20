@@ -112,9 +112,10 @@ func (d *oauthDocument) observe(kind string, data []byte) error {
 		}
 	case "response.function_call_arguments.done", "response.custom_tool_call_input.done", "response.output_text.done":
 		field := "arguments"
-		if typ == "custom_tool_call" {
+		switch typ {
+		case "custom_tool_call":
 			field = "input"
-		} else if typ == "message" {
+		case "message":
 			field = "text"
 		}
 		args := e.Get(field).String()

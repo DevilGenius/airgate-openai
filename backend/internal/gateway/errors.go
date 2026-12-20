@@ -270,10 +270,6 @@ func isModelUnsupportedText(parts ...string) bool {
 		strings.Contains(combined, "invalid model")
 }
 
-func extractOpenAIErrorMessage(body []byte) string {
-	return gjson.GetBytes(body, "error.message").String()
-}
-
 func openAIErrorJSON(errType, code, message string) []byte {
 	out := `{"error":{"message":"","type":"","code":""}}`
 	out, _ = sjson.Set(out, "error.message", message)

@@ -11,19 +11,8 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	"github.com/DevilGenius/airgate-openai/backend/internal/model"
 	sdk "github.com/DevilGenius/airgate-sdk/sdkgo"
 )
-
-// modelMetadataOverrides 仅用于 /v1/models 响应补齐。
-// 某些上游模型需要保留历史上下文元数据，但不应出现在插件主动声明的支持模型列表中。
-var modelMetadataOverrides = map[string]model.Spec{
-	"gpt-4o": {
-		Name:            "GPT-4o",
-		ContextWindow:   128000,
-		MaxOutputTokens: 16384,
-	},
-}
 
 // ──────────────────────────────────────────────────────
 // URL 构建与路由
@@ -422,27 +411,6 @@ func forceResponsesStoreFalse(body []byte, reqPath string) []byte {
 		return modified
 	}
 	return body
-}
-
-// getModelMetadataByID 返回网关内置模型元信息，用于 /v1/models 字段补齐与上下文预算估算
-func getModelMetadataByID(modelID string) map[string]any {
-	id := strings.ToLower(strings.TrimSpace(modelID))
-	spec, ok := modelMetadataOverrides[id]
-	if !ok {
-		spec = model.Lookup(id)
-	}
-	if spec.ContextWindow <= 0 {
-		return nil
-	}
-	meta := map[string]any{
-		"context_length":   spec.ContextWindow,
-		"context_window":   spec.ContextWindow,
-		"max_input_tokens": spec.ContextWindow,
-	}
-	if spec.MaxOutputTokens > 0 {
-		meta["max_output_tokens"] = spec.MaxOutputTokens
-	}
-	return meta
 }
 
 // ──────────────────────────────────────────────────────

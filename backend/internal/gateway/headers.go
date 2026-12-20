@@ -136,45 +136,6 @@ func isSub2APIAccount(account *sdk.Account) bool {
 	return strings.Contains(host, "sub2api")
 }
 
-// passCodexRateLimitHeaders 透传上游 Codex 速率限制响应头
-func passCodexRateLimitHeaders(src, dst http.Header) {
-	codexHeaders := []string{
-		// Codex 主要限制
-		"x-codex-primary-used-percent",
-		"x-codex-primary-reset-after-seconds",
-		"x-codex-primary-reset-at",
-		"x-codex-primary-window-minutes",
-		// Codex 次要限制
-		"x-codex-secondary-used-percent",
-		"x-codex-secondary-reset-after-seconds",
-		"x-codex-secondary-reset-at",
-		"x-codex-secondary-window-minutes",
-		"x-codex-primary-over-secondary-limit-percent",
-		// Codex 积分
-		"x-codex-credits-has-credits",
-		"x-codex-credits-unlimited",
-		"x-codex-credits-balance",
-		"x-codex-limit-name",
-		// 粘性路由与模型信息
-		"x-codex-turn-state",
-		"openai-model",
-		"x-models-etag",
-		"x-reasoning-included",
-		// 标准 OpenAI 速率限制头
-		"x-ratelimit-limit-requests",
-		"x-ratelimit-limit-tokens",
-		"x-ratelimit-remaining-requests",
-		"x-ratelimit-remaining-tokens",
-		"x-ratelimit-reset-requests",
-		"x-ratelimit-reset-tokens",
-	}
-	for _, key := range codexHeaders {
-		if v := src.Get(key); v != "" {
-			dst.Set(key, v)
-		}
-	}
-}
-
 // CodexUsageSnapshot Codex 速率限制用量快照（从响应头中捕获）
 type CodexUsageSnapshot struct {
 	// 主要限制（短窗口，通常 5h）
