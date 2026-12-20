@@ -7,7 +7,11 @@ on:
   pull_request:
     branches: [master]
 
+permissions:
+  contents: read
+
 env:
+  GOWORK: 'off'
   GOPRIVATE: github.com/DevilGenius/airgate-sdk
 
 jobs:
@@ -25,6 +29,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
+
+      - name: Cache Bun downloads
+        uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-1.5.0-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-1.5.0-
 
       - name: Build frontend
         run: cd web && bun install --frozen-lockfile && bun run build

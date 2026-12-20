@@ -9,7 +9,7 @@
     "postinstall": "bun run sdk",
     "build": "bun run sdk && vite build",
     "dev": "bun run sdk && vite build --watch",
-    "lint": "eslint src",
+    "lint": "oxlint src",
     "type-check": "bun run sdk && tsc --noEmit",
     "test": "bun run sdk && vitest run",
     "test:coverage": "bun run sdk && vitest run --coverage"
@@ -19,19 +19,16 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "@typescript/native": "npm:typescript@7.0.2",
     "@vitejs/plugin-react": "^6.0.2",
     "@vitest/coverage-v8": "^4.1.9",
-    "eslint": "^10.1.0",
     "jsdom": "^29.1.1",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-eslint": "^8.63.0",
+    "oxlint": "1.98.0",
+    "typescript": "7.0.2",
     "vite": "^8.0.16",
     "vitest": "^4.1.9"
   },

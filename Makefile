@@ -2,7 +2,7 @@
 
 GO := GOTOOLCHAIN=local go
 
-.PHONY: help install build build-web build-backend release dev ensure-webdist ci pre-commit lint fmt test vet clean setup-hooks manifest
+.PHONY: test-frontend help install build build-web build-backend release dev ensure-webdist ci pre-commit lint fmt test vet clean setup-hooks manifest
 
 help: ## 显示帮助信息
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -58,7 +58,10 @@ ensure-webdist: ## 确保 webdist 非空（go:embed 要求至少一个文件）
 		echo "placeholder" > backend/internal/gateway/webdist/.gitkeep; \
 	fi
 
-ci: ensure-webdist lint test vet build-backend ## 本地运行与 CI 完全一致的检查
+ci: ensure-webdist lint test-frontend test vet build-backend ## 本地运行与 CI 完全一致的检查
+
+test-frontend: ## 前端单元测试
+	@cd web && bun run test
 
 pre-commit: ensure-webdist lint test vet ## pre-commit hook 调用
 
