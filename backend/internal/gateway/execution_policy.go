@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/tidwall/gjson"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
 )
 
 // The provider owns error semantics. The host owns all counters, clocks,

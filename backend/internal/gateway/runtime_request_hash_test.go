@@ -7,8 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/tidwall/gjson"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
 )
 
 func TestNativeSafetyCacheRequiresExplicitPolicyRejection(t *testing.T) {

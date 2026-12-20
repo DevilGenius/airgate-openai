@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DevilGenius/airgate-sdk/execution"
 	"github.com/tidwall/gjson"
+
+	"github.com/DevilGenius/airgate-sdk/execution"
 )
 
 func TestProbeForwardsFailedStreamAndOverloadScope(t *testing.T) {
