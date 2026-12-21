@@ -19,8 +19,19 @@ func prepareNativeResponses(fields map[string]jsontext.Value, headers http.Heade
 	if strict {
 		keys = append(keys, "client_metadata", "parallel_tool_calls", "reasoning", "reasoning_effort", "include", "text")
 	}
+	opts := responsesNormalizeOptions{strictCodex: strict, finalize: true, headers: headers}
+	var keptTools bool
 	for _, key := range keys {
 		if raw := fields[key]; raw != nil {
+			if key == "tools" && unchangedNativeTools(raw) {
+				keptTools = true
+				continue
+			}
+			if key == "input" && unchangedNativeInput(raw, opts) {
+				// Keep the original field out of the mutable policy map. The
+				// scanner has already ruled out orphan outputs and input edits.
+				continue
+			}
 			var value any
 			if err := json.Unmarshal(raw, &value, protocol.PreserveNumbers()); err != nil {
 				return err
@@ -59,9 +70,10 @@ func prepareNativeResponses(fields map[string]jsontext.Value, headers http.Heade
 			return errors.New("tools must be an array")
 		}
 	}
-	changes := normalizeResponsesFields(data, responsesNormalizeOptions{strictCodex: strict, finalize: true, headers: headers})
+	changes := normalizeResponsesFields(data, opts)
 	if codex {
-		if err := nativeCodexDefaults(data); err != nil {
+		tools, _ := data["tools"].([]any)
+		if err := nativeCodexDefaults(data, keptTools || len(tools) > 0); err != nil {
 			return err
 		}
 	}
@@ -90,8 +102,8 @@ func prepareNativeResponses(fields map[string]jsontext.Value, headers http.Heade
 
 // Only the built-in Codex endpoints require these defaults. In particular,
 // never overwrite a client's include selectors or explicit parallel=false.
-func nativeCodexDefaults(data map[string]any) error {
-	if tools, _ := data["tools"].([]any); len(tools) > 0 && data["parallel_tool_calls"] == nil {
+func nativeCodexDefaults(data map[string]any, hasTools bool) error {
+	if hasTools && data["parallel_tool_calls"] == nil {
 		data["parallel_tool_calls"] = true
 	}
 	if data["instructions"] == nil {

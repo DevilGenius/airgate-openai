@@ -67,7 +67,9 @@ func normalizeResponsesHistory(reqData map[string]any, opts responsesNormalizeOp
 	changed := false
 
 	if input, ok := reqData["input"].([]any); ok {
-		kept := make([]any, 0, len(input))
+		// Filtering only ever removes items. Reuse the policy-owned slice and
+		// avoid allocating a second history even when nothing changes.
+		kept := input[:0]
 		instructions := make([]string, 0, 1)
 		for _, raw := range input {
 			item, ok := raw.(map[string]any)
@@ -97,6 +99,7 @@ func normalizeResponsesHistory(reqData map[string]any, opts responsesNormalizeOp
 			kept = append(kept, item)
 		}
 		if len(kept) != len(input) {
+			clear(input[len(kept):])
 			reqData["input"] = kept
 			changed = true
 		}

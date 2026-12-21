@@ -241,10 +241,13 @@ func normalizeResponsesInput(body []byte, reqPath string) []byte {
 }
 
 func normalizeResponsesInputWithOptions(body []byte, reqPath string, opts responsesNormalizeOptions) []byte {
-	if !isResponsesRequestPath(reqPath) {
+	if !isResponsesRequestPath(reqPath) || unchangedResponsesEnvelope(body, opts) {
 		return body
 	}
+	return normalizeDecodedResponses(body, opts)
+}
 
+func normalizeDecodedResponses(body []byte, opts responsesNormalizeOptions) []byte {
 	var reqData map[string]any
 	if err := json.Unmarshal(body, &reqData); err != nil || reqData == nil {
 		return body
@@ -471,9 +474,8 @@ func normalizeWSRequestBody(body []byte, model string, headers http.Header) ([]b
 			headers:     headers,
 		}
 		result := normalizeResponsesInputWithOptions(body, "/v1/responses", opts)
-		result = ensureResponsesDefaultsWithTier(result, serviceTier)
-		result = normalizeResponsesInputWithOptions(result, "/v1/responses", opts)
-		return result, nil
+		// Defaults edit only the envelope; the history and Lite marker are unchanged.
+		return ensureResponsesDefaultsWithTier(result, serviceTier), nil
 	}
 
 	wrapped, err := wrapAsResponsesAPIWithTier(body, model, serviceTier)

@@ -548,8 +548,10 @@ func deriveNativeConversationCacheKey(body map[string]jsontext.Value) string {
 	if len(rawInput) == 0 || rawInput[0] != '[' {
 		return ""
 	}
-	var items []map[string]any
-	if err := json.Unmarshal(rawInput, &items, protocol.PreserveNumbers()); err != nil || len(items) == 0 {
+	// Only the stable prefix is materialized. Validate the remaining item
+	// shapes without allocating their content, as the old []map decoder did.
+	d := jsontext.NewDecoder(bytes.NewBuffer(rawInput))
+	if !takeDelimiter(d, '[') {
 		return ""
 	}
 	h := sha256.New()
@@ -561,25 +563,31 @@ func deriveNativeConversationCacheKey(body map[string]jsontext.Value) string {
 	}
 	_, _ = h.Write([]byte{0})
 	foundUser := false
-	for _, item := range items {
+	for d.PeekKind() != ']' {
+		if foundUser {
+			if k := d.PeekKind(); (k != '{' && k != 'n') || d.SkipValue() != nil {
+				return ""
+			}
+			continue
+		}
+		var item map[string]any
+		if err := json.UnmarshalDecode(d, &item, protocol.PreserveNumbers()); err != nil {
+			return ""
+		}
 		if item == nil {
 			continue
 		}
-		cloned := maps.Clone(item)
-		delete(cloned, "id")
-		delete(cloned, "status")
-		encoded, err := json.Marshal(cloned, json.Deterministic(true))
+		delete(item, "id")
+		delete(item, "status")
+		encoded, err := json.Marshal(item, json.Deterministic(true))
 		if err != nil {
 			continue
 		}
 		_, _ = h.Write(encoded)
 		_, _ = h.Write([]byte{0})
-		if strings.EqualFold(strings.TrimSpace(jsonString(item["role"])), "user") {
-			foundUser = true
-			break
-		}
+		foundUser = strings.EqualFold(strings.TrimSpace(jsonString(item["role"])), "user")
 	}
-	if !foundUser {
+	if !foundUser || !takeDelimiter(d, ']') || !endOfJSON(d) {
 		return ""
 	}
 	s := hex.EncodeToString(h.Sum(nil))
