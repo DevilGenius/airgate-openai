@@ -30,7 +30,7 @@ const nativeAPIBase = "https://api.openai.com"
 var _ execution.Executor = (*OpenAIGateway)(nil)
 
 func (g *OpenAIGateway) Describe(context.Context) (execution.Description, error) {
-	capabilities := protocol.Capabilities{Features: []string{"tools", "tool_choice", "parallel_tools", "strict_tools", "structured_output", "sampling", "service_tier", "reasoning", "image", "audio", "video", "file"}}
+	capabilities := protocol.Capabilities{Features: []string{"tools", "tool_choice", "parallel_tools", "disable_parallel_tools", "strict_tools", "structured_output", "sampling", "service_tier", "reasoning", "image", "audio", "video", "file"}}
 	apiRule := execution.BaseURLRule{Default: nativeAPIBase, OptionalSuffix: "/v1"}
 	oauthRule := execution.BaseURLRule{Default: ChatGPTWSURL, OptionalSuffix: "/responses"}
 	endpoint := func(id protocol.ID, rule execution.BaseURLRule) execution.Endpoint {
