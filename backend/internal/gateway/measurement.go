@@ -70,6 +70,9 @@ func NormalizeTokenObservation(raw TokenObservation) (metering.Measurement, erro
 		}
 		m.Items[0].Dimensions["input"] = strconv.FormatInt(remaining, 10)
 	}
-	m.Complete = len(m.Items[0].Dimensions) == len(metering.TokenDimensions())
+	// Zero totals may be streaming placeholders. Keep them as evidence but
+	// require positive totals to settle. A fully cached prompt still counts.
+	m.Complete = raw.Input != nil && *raw.Input > 0 && raw.Output != nil && *raw.Output > 0 &&
+		len(m.Items[0].Dimensions) == len(metering.TokenDimensions())
 	return m, nil
 }

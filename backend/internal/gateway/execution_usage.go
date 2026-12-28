@@ -260,7 +260,13 @@ func (meter *apiMeter) measure(envelope usageEnvelope, iface protocol.ID) (*mete
 	if input != nil || output != nil || inDetails.Cached != nil {
 		write = new(int64)
 	}
-	m, err := NormalizeTokenObservation(TokenObservation{Input: input, Output: output, CacheRead: inDetails.Cached, CacheWrite: write, Reasoning: outDetails.Reasoning, ServiceTier: tier})
+	// Chat and Responses providers may omit cached_tokens on a cache miss.
+	// Default only this snapshot so later stream frames can report a hit.
+	cached := inDetails.Cached
+	if cached == nil && input != nil {
+		cached = new(int64)
+	}
+	m, err := NormalizeTokenObservation(TokenObservation{Input: input, Output: output, CacheRead: cached, CacheWrite: write, Reasoning: outDetails.Reasoning, ServiceTier: tier})
 	if err != nil {
 		return nil, err
 	}

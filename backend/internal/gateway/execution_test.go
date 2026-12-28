@@ -251,16 +251,66 @@ func TestNativeUsagePartialTotals(t *testing.T) {
 	}
 }
 
-func TestNativeTokenSchemeDoesNotGuessMissingFacts(t *testing.T) {
-	usage, err := nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2}}`), "chat")
-	if err != nil || usage == nil || usage.Complete || usage.Items[0].Dimensions["input"] != "10" || usage.Items[0].Dimensions["cache_read"] != "" {
-		t.Fatal("missing cache count inferred", usage, err)
+func TestNativeUsageDefaultsMissingCacheReadToZero(t *testing.T) {
+	for _, tc := range []struct {
+		protocol protocol.ID
+		data     string
+	}{
+		{"chat", `{"usage":{"prompt_tokens":8627,"completion_tokens":162,"total_tokens":8789}}`},
+		{"responses", `{"response":{"usage":{"input_tokens":8627,"output_tokens":162,"input_tokens_details":{}}}}`},
+	} {
+		usage, err := nativeAPIUsage([]byte(tc.data), tc.protocol)
+		if err != nil || usage == nil || !usage.Complete {
+			t.Fatal(tc.protocol, usage, err)
+		}
+		d := usage.Items[0].Dimensions
+		if d["input"] != "8627" || d["output"] != "162" || d["cache_read"] != "0" || d["cache_write"] != "0" {
+			t.Fatal(tc.protocol, d)
+		}
 	}
-	_, err = nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10.5,"completion_tokens":2}}`), "chat")
+	var meter apiMeter
+	partial, err := meter.observe([]byte(`{"usage":{"prompt_tokens":10}}`), "chat")
+	if err != nil || partial == nil || partial.Complete {
+		t.Fatal(partial, err)
+	}
+	final, err := meter.observe([]byte(`{"usage":{"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":3}}}`), "chat")
+	if err != nil || final == nil || !final.Complete || final.Items[0].Dimensions["cache_read"] != "3" || final.Items[0].Dimensions["input"] != "7" {
+		t.Fatal(final, err)
+	}
+}
+
+func TestNativeUsageRequiresPositiveTokenTotals(t *testing.T) {
+	for _, tc := range []struct {
+		protocol            protocol.ID
+		data, input, output string
+	}{
+		{"chat", `{"usage":{"prompt_tokens":0,"completion_tokens":2}}`, "0", "2"},
+		{"chat", `{"usage":{"prompt_tokens":10,"completion_tokens":0}}`, "10", "0"},
+		{"responses", `{"usage":{"input_tokens":0,"output_tokens":0}}`, "0", "0"},
+		{"responses", `{"usage":{"input_tokens":10,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}}`, "10", "0"},
+	} {
+		m, err := nativeAPIUsage([]byte(tc.data), tc.protocol)
+		if err != nil || m == nil || m.Complete || m.Items[0].Dimensions["input"] != tc.input || m.Items[0].Dimensions["output"] != tc.output {
+			t.Fatal(tc.data, m, err)
+		}
+	}
+	var meter apiMeter
+	m, err := meter.observe([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":10}}}`), "chat")
+	if err != nil || m == nil || m.Complete {
+		t.Fatal(m, err)
+	}
+	m, err = meter.observe([]byte(`{"usage":{"completion_tokens":2}}`), "chat")
+	if err != nil || m == nil || !m.Complete || m.Items[0].Dimensions["input"] != "0" || m.Items[0].Dimensions["cache_read"] != "10" {
+		t.Fatal(m, err)
+	}
+}
+
+func TestNativeTokenSchemeValidatesTokenCounts(t *testing.T) {
+	_, err := nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10.5,"completion_tokens":2}}`), "chat")
 	if err == nil {
 		t.Fatal("fractional tokens accepted")
 	}
-	usage, err = nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":1}}}`), "chat")
+	usage, err := nativeAPIUsage([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":1}}}`), "chat")
 	if err != nil || usage == nil || usage.Items[0].Attributes[metering.InputAudioTokens] != "1" || usage.Items[0].Dimensions["input"] != "10" {
 		t.Fatal("media subset lost or counted twice", usage, err)
 	}
